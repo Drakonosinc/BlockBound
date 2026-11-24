@@ -157,6 +157,117 @@ class TestPyForgeCraft3D(unittest.TestCase):
             self.game.render_frame()
         self.assertEqual(seen_labels, {"Dawn", "Day", "Sunset", "Night"})
 
+    def test_08_progressive_mining_cracks_and_3d_dropped_item_pickup(self) -> None:
+        # Place a cobblestone block + solid standing ledge under player & dropped item
+        bx, by, bz = 6, 14, 8
+        for z_c in (5, 6, 7):
+            self.game.world.remove_block(bx, by, z_c)
+            self.game.world.remove_block(bx, by + 1, z_c)
+            self.game.world.set_block(bx, by - 1, z_c, MC_TEXTURES.STONE)
+        self.game.world.set_block(bx, by, bz, MC_TEXTURES.COBBLESTONE)
+        self.game.world.set_block(bx, by - 1, bz, MC_TEXTURES.STONE)
+
+        self.game.fly_mode = False
+        self.game.body.position = (6.5, 14.9, 6.2)
+        for _ in range(15):
+            self.game.step_simulation(1.0 / 60.0, fly_mode=False)
+        self.game.camera.look_at((6.5, 14.5, 8.5))
+        prev_cobble = self.game.inventory.count_item("cobblestone")
+
+        # Hold left mouse button to progressively mine
+        self.game._mining_held = True
+        saw_crack_overlay = False
+        for _ in range(80):
+            self.game.step_simulation(1.0 / 30.0, fly_mode=False)
+            ov = self.game._current_block_overlays()
+            if ov and (bx, by, bz) in ov:
+                saw_crack_overlay = True
+                self.game.render_frame()
+            if not self.game.world.has_block(bx, by, bz):
+                break
+        self.game._mining_held = False
+
+        self.assertTrue(saw_crack_overlay)
+        self.assertFalse(self.game.world.has_block(bx, by, bz))
+        self.assertGreaterEqual(len(self.game.dropped_items), 1)
+        self.game.render_frame()
+
+        # Walk next to the 3D spinning dropped item to trigger magnetic pickup
+        drop = self.game.dropped_items[0]
+        self.game.body.position = (drop.x, drop.y, drop.z)
+        for _ in range(30):
+            self.game.step_simulation(1.0 / 30.0, fly_mode=True)
+            if drop.collected:
+                break
+        self.assertTrue(drop.collected)
+        self.assertEqual(self.game.inventory.count_item("cobblestone"), prev_cobble + 1)
+
+    def test_09_survival_inventory_crafting_and_modal_render(self) -> None:
+        from World import CRAFTING_RECIPES
+
+        inv = self.game.inventory
+        # Craft Oak Planks, Crafting Table, Stone Bricks, Red Bricks, Bookshelf, Iron Block, Diamond Block
+        recipes_by_name = {r.name: r for r in CRAFTING_RECIPES}
+
+        prev_planks = inv.count_item("oak_planks")
+        self.assertTrue(inv.craft(recipes_by_name["Oak Planks"]))
+        self.assertEqual(inv.count_item("oak_planks"), prev_planks + 4)
+
+        self.assertTrue(inv.craft(recipes_by_name["Crafting Table"]))
+        self.assertGreaterEqual(inv.count_item("crafting_table"), 1)
+
+        self.assertTrue(inv.craft(recipes_by_name["Stone Bricks"]))
+        self.assertTrue(inv.craft(recipes_by_name["Red Bricks"]))
+        self.assertTrue(inv.craft(recipes_by_name["Bookshelf"]))
+        self.assertTrue(inv.craft(recipes_by_name["Iron Block"]))
+        self.assertTrue(inv.craft(recipes_by_name["Diamond Block"]))
+
+        # Test slot swap
+        s0_before = inv.get_slot(0)
+        s1_before = inv.get_slot(1)
+        inv.swap_slots(0, 1)
+        self.assertEqual(inv.get_slot(0), s1_before)
+        self.assertEqual(inv.get_slot(1), s0_before)
+
+        # Open & render [E] Inventory & Crafting Bench modal
+        self.game.toggle_inventory(force_state=True)
+        self.assertTrue(self.game.inventory_open)
+        self.game.render_frame()
+        self.game.toggle_inventory(force_state=False)
+        self.assertFalse(self.game.inventory_open)
+
+    def test_10_world_save_and_load_roundtrip(self) -> None:
+        import tempfile
+
+        # Modify world, craft a Diamond Block, shift sky time, and save to a temporary JSON
+        self.game.world.set_block(5, 12, 5, MC_TEXTURES.CRAFTING_TABLE)
+        self.game.world.set_block(6, 12, 5, MC_TEXTURES.DIAMOND_BLOCK)
+        self.game.world.set_block(7, 12, 5, MC_TEXTURES.BOOKSHELF)
+        self.game.sky_dome.time_of_day = 0.495
+        self.game.body.position = (11.5, 10.0, 9.5)
+        self.game.score = 7
+        self.game.inventory.add_item("diamond_block", 3)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            save_path = os.path.join(tmpdir, "test_world_save.json")
+            self.assertTrue(self.game.save_world_action(path=save_path))
+            self.assertTrue(os.path.isfile(save_path))
+
+            # Wipe & reset completely
+            self.game.reset_world(regenerate=True)
+            self.assertFalse(self.game.world.has_block(5, 12, 5))
+            self.assertEqual(self.game.score, 0)
+
+            # Load back and verify 100% fidelity!
+            self.assertTrue(self.game.load_world_action(path=save_path))
+            self.assertEqual(self.game.world.get_block(5, 12, 5), MC_TEXTURES.CRAFTING_TABLE)
+            self.assertEqual(self.game.world.get_block(6, 12, 5), MC_TEXTURES.DIAMOND_BLOCK)
+            self.assertEqual(self.game.world.get_block(7, 12, 5), MC_TEXTURES.BOOKSHELF)
+            self.assertAlmostEqual(self.game.sky_dome.time_of_day, 0.495, places=3)
+            self.assertEqual(self.game.score, 7)
+            self.assertGreaterEqual(self.game.inventory.count_item("diamond_block"), 3)
+            self.assertAlmostEqual(self.game.body.aabb.x, 11.5, places=2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

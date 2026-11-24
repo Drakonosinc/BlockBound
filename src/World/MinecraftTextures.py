@@ -294,6 +294,155 @@ def _make_lava() -> Texture2D:
     return Texture2D(arr)
 
 
+def _make_crafting_top() -> Texture2D:
+    # Classic Minecraft 3x3 crafting grid framed in warm dark oak
+    arr = _make_noise_rgb((178, 132, 82), spread=8, seed=121)
+    border = (96, 66, 36)
+    grid_line = (78, 52, 28)
+    arr[0:2, :] = border
+    arr[14:16, :] = border
+    arr[:, 0:2] = border
+    arr[:, 14:16] = border
+    for k in (5, 10):
+        arr[2:14, k] = grid_line
+        arr[k, 2:14] = grid_line
+    # Subtle warm highlight corners inside each crafting cell
+    for r in (2, 6, 11):
+        for c in (2, 6, 11):
+            arr[r, c] = (206, 164, 110)
+    return Texture2D(arr)
+
+
+def _make_crafting_side(planks_rgb: np.ndarray) -> Texture2D:
+    arr = planks_rgb.copy()
+    frame = (98, 68, 38)
+    arr[0:2, :] = frame
+    arr[:, 0:2] = frame
+    arr[:, 14:16] = frame
+    # Classic silver saw blade on left + hammer/pliers silhouette on right
+    steel = (192, 202, 214)
+    dark_steel = (116, 124, 136)
+    handle = (112, 68, 34)
+    # Saw
+    arr[3:5, 3:6] = handle
+    arr[5:12, 4:6] = steel
+    arr[6:12:2, 6] = dark_steel
+    # Hammer / tools on right
+    arr[4:6, 9:13] = steel
+    arr[6:12, 10:12] = handle
+    arr[8:11, 8] = dark_steel
+    return Texture2D(arr)
+
+
+def _make_bricks() -> Texture2D:
+    arr = _make_noise_rgb((152, 74, 58), spread=12, seed=122)
+    mortar = (196, 192, 184)
+    for y in (0, 4, 8, 12):
+        arr[y, :] = mortar
+    for x in (0, 8):
+        arr[0:4, x] = mortar
+        arr[8:12, x] = mortar
+    for x in (4, 12):
+        arr[4:8, x] = mortar
+        arr[12:16, x] = mortar
+    # Warm brick shading variation
+    arr[1:4, 1:8] = _clamp_rgb(arr[1:4, 1:8].astype(np.int16) + np.array([10, 4, 2]))
+    arr[5:8, 5:12] = _clamp_rgb(arr[5:8, 5:12].astype(np.int16) - np.array([12, 6, 4]))
+    return Texture2D(arr)
+
+
+def _make_stone_bricks() -> Texture2D:
+    arr = _make_noise_rgb((132, 134, 138), spread=9, seed=123)
+    seam = (78, 80, 86)
+    hi = (164, 166, 172)
+    arr[0, :] = seam
+    arr[8, :] = seam
+    arr[0:8, 0] = seam
+    arr[8:16, 8] = seam
+    arr[1, 1:16] = hi
+    arr[9, 1:8] = hi
+    arr[9, 9:16] = hi
+    arr[7, :] = (100, 102, 108)
+    arr[15, :] = (100, 102, 108)
+    return Texture2D(arr)
+
+
+def _make_bookshelf_side(planks_rgb: np.ndarray) -> Texture2D:
+    arr = planks_rgb.copy()
+    # Two dark recessed wooden shelves filled with colorful pixel-art leather books!
+    palette = [
+        (178, 46, 42),   # crimson
+        (46, 114, 182),  # cobalt
+        (54, 146, 68),   # emerald
+        (196, 152, 54),  # ochre gold
+        (126, 72, 46),   # leather brown
+        (134, 62, 156),  # royal plum
+    ]
+    rng = _rng_grid(124)
+    for shelf_y in (2, 9):
+        arr[shelf_y : shelf_y + 5, 1:15] = (34, 26, 20)
+        x = 1
+        while x < 15:
+            bw = 2 if (x + 2 <= 15 and rng.random() < 0.65) else 1
+            col = palette[int(rng.integers(0, len(palette)))]
+            bh = 4 if rng.random() < 0.35 else 5
+            top_y = shelf_y + (5 - bh)
+            arr[top_y : shelf_y + 5, x : x + bw] = col
+            # Gold spine stripe
+            arr[top_y + 1, x : x + bw] = (232, 212, 138)
+            x += bw
+    return Texture2D(arr)
+
+
+def _make_metal_block(base: tuple[int, int, int], hi: tuple[int, int, int], edge: tuple[int, int, int], seed: int) -> Texture2D:
+    arr = _make_noise_rgb(base, spread=7, seed=seed)
+    # Classic Minecraft beveled metallic/gemstone block frame
+    arr[0, :] = hi
+    arr[:, 0] = hi
+    arr[15, :] = edge
+    arr[:, 15] = edge
+    arr[1, 1:15] = _clamp_rgb((np.array(base) + np.array(hi)) // 2)
+    arr[1:15, 1] = _clamp_rgb((np.array(base) + np.array(hi)) // 2)
+    arr[14, 1:15] = _clamp_rgb((np.array(base) + np.array(edge)) // 2)
+    arr[1:15, 14] = _clamp_rgb((np.array(base) + np.array(edge)) // 2)
+    # Specular diagonal glint
+    for px, py in ((3, 3), (4, 3), (3, 4), (5, 4), (4, 5)):
+        arr[py, px] = hi
+    return Texture2D(arr)
+
+
+def _make_crack_stages() -> list[Texture2D]:
+    """
+    Generate 10 authentic cumulative 16x16 RGBA progressive mining crack textures (`stage 0..9`).
+    """
+    branches = [
+        [(7, 7), (8, 7), (7, 8)],
+        [(6, 7), (9, 8), (8, 6)],
+        [(5, 6), (6, 8), (9, 7), (10, 9)],
+        [(4, 5), (5, 9), (8, 5), (10, 6), (7, 10)],
+        [(3, 4), (4, 10), (9, 4), (11, 7), (6, 11), (11, 10)],
+        [(2, 3), (3, 11), (10, 3), (12, 6), (5, 12), (12, 11), (8, 12)],
+        [(1, 3), (2, 12), (11, 2), (13, 5), (4, 13), (13, 12), (9, 13), (3, 7)],
+        [(1, 2), (1, 13), (12, 1), (14, 4), (3, 14), (14, 13), (10, 14), (2, 6), (13, 8)],
+        [(0, 1), (1, 14), (13, 1), (14, 3), (2, 14), (14, 14), (11, 14), (1, 8), (14, 9), (6, 2)],
+        [(0, 0), (0, 15), (15, 0), (15, 15), (7, 1), (7, 14), (1, 10), (14, 11), (5, 1), (10, 15)],
+    ]
+    stages: list[Texture2D] = []
+    acc = np.zeros((16, 16, 4), dtype=np.uint8)
+    for st_idx, pts in enumerate(branches):
+        alpha_main = min(235, 145 + st_idx * 10)
+        alpha_edge = min(160, 85 + st_idx * 8)
+        for px, py in pts:
+            acc[py, px] = (14, 14, 18, alpha_main)
+            # Soft shadow fracture pixel beside crack core
+            for dx, dy in ((1, 0), (0, 1)):
+                nx, ny = px + dx, py + dy
+                if 0 <= nx < 16 and 0 <= ny < 16 and acc[ny, nx, 3] == 0:
+                    acc[ny, nx] = (34, 34, 40, alpha_edge)
+        stages.append(Texture2D(acc.copy()))
+    return stages
+
+
 class MinecraftTexturePack:
     """
     Procedural 16x16 authentic Minecraft-style pixel-art texture & VoxelMaterial registry.
@@ -327,6 +476,14 @@ class MinecraftTexturePack:
         self.tex_bedrock = _make_bedrock()
         self.tex_netherrack = _make_netherrack()
         self.tex_lava = _make_lava()
+        self.tex_crafting_top = _make_crafting_top()
+        self.tex_crafting_side = _make_crafting_side(self.tex_oak_planks.rgb)
+        self.tex_bricks = _make_bricks()
+        self.tex_stone_bricks = _make_stone_bricks()
+        self.tex_bookshelf_side = _make_bookshelf_side(self.tex_oak_planks.rgb)
+        self.tex_iron_block = _make_metal_block((216, 220, 226), (246, 250, 255), (144, 150, 162), seed=125)
+        self.tex_diamond_block = _make_metal_block((90, 226, 232), (206, 252, 255), (42, 152, 168), seed=126)
+        self.CRACK_TEXTURES: list[Texture2D] = _make_crack_stages()
 
         # Ready-to-use PyForge3D VoxelMaterials
         self.GRASS = VoxelMaterial(
@@ -469,8 +626,145 @@ class MinecraftTexturePack:
             emissive=0.55,
             name="Lava",
         )
+        self.CRAFTING_TABLE = VoxelMaterial(
+            top_texture=self.tex_crafting_top,
+            side_texture=self.tex_crafting_side,
+            bottom_texture=self.tex_oak_planks,
+            name="Crafting Table",
+        )
+        self.BRICKS = VoxelMaterial(
+            top_texture=self.tex_bricks,
+            side_texture=self.tex_bricks,
+            bottom_texture=self.tex_bricks,
+            name="Bricks",
+        )
+        self.STONE_BRICKS = VoxelMaterial(
+            top_texture=self.tex_stone_bricks,
+            side_texture=self.tex_stone_bricks,
+            bottom_texture=self.tex_stone_bricks,
+            name="Stone Bricks",
+        )
+        self.BOOKSHELF = VoxelMaterial(
+            top_texture=self.tex_oak_planks,
+            side_texture=self.tex_bookshelf_side,
+            bottom_texture=self.tex_oak_planks,
+            name="Bookshelf",
+        )
+        self.IRON_BLOCK = VoxelMaterial(
+            top_texture=self.tex_iron_block,
+            side_texture=self.tex_iron_block,
+            bottom_texture=self.tex_iron_block,
+            name="Iron Block",
+        )
+        self.DIAMOND_BLOCK = VoxelMaterial(
+            top_texture=self.tex_diamond_block,
+            side_texture=self.tex_diamond_block,
+            bottom_texture=self.tex_diamond_block,
+            name="Diamond Block",
+        )
+
+        # Canonical string ID registry for inventory, crafting, drops, and world save/load!
+        self.MATERIALS_BY_ID: dict[str, VoxelMaterial] = {
+            "grass": self.GRASS,
+            "dirt": self.DIRT,
+            "stone": self.STONE,
+            "cobblestone": self.COBBLESTONE,
+            "oak_planks": self.OAK_PLANKS,
+            "oak_log": self.OAK_LOG,
+            "oak_leaves": self.OAK_LEAVES,
+            "spruce_log": self.SPRUCE_LOG,
+            "spruce_leaves": self.SPRUCE_LEAVES,
+            "sand": self.SAND,
+            "sandstone": self.SANDSTONE,
+            "snow_grass": self.SNOW_GRASS,
+            "water": self.WATER,
+            "glass": self.GLASS,
+            "coal_ore": self.COAL_ORE,
+            "iron_ore": self.IRON_ORE,
+            "diamond_ore": self.DIAMOND_ORE,
+            "glowstone": self.GLOWSTONE,
+            "cactus": self.CACTUS,
+            "bedrock": self.BEDROCK,
+            "netherrack": self.NETHERRACK,
+            "lava": self.LAVA,
+            "crafting_table": self.CRAFTING_TABLE,
+            "bricks": self.BRICKS,
+            "stone_bricks": self.STONE_BRICKS,
+            "bookshelf": self.BOOKSHELF,
+            "iron_block": self.IRON_BLOCK,
+            "diamond_block": self.DIAMOND_BLOCK,
+        }
+        self.ID_BY_MATERIAL: dict[VoxelMaterial, str] = {m: k for k, m in self.MATERIALS_BY_ID.items()}
+
+        # Realistic Minecraft survival break times in seconds
+        self.HARDNESS_BY_ID: dict[str, float] = {
+            "oak_leaves": 0.25,
+            "spruce_leaves": 0.25,
+            "glass": 0.30,
+            "sand": 0.35,
+            "dirt": 0.38,
+            "grass": 0.42,
+            "snow_grass": 0.42,
+            "cactus": 0.35,
+            "netherrack": 0.42,
+            "glowstone": 0.45,
+            "bookshelf": 0.55,
+            "oak_planks": 0.62,
+            "crafting_table": 0.65,
+            "oak_log": 0.72,
+            "spruce_log": 0.72,
+            "sandstone": 0.75,
+            "stone": 0.90,
+            "cobblestone": 0.95,
+            "stone_bricks": 0.95,
+            "bricks": 1.00,
+            "coal_ore": 1.00,
+            "iron_ore": 1.25,
+            "iron_block": 1.35,
+            "diamond_ore": 1.55,
+            "diamond_block": 1.65,
+            "bedrock": 9999.0,
+        }
+
+        # Block drop rules (e.g. Grass -> Dirt, Stone -> Cobblestone, Snow Grass -> Dirt)
+        self.DROP_BY_ID: dict[str, str | None] = {
+            "grass": "dirt",
+            "snow_grass": "dirt",
+            "stone": "cobblestone",
+            "bedrock": None,
+            "water": None,
+            "lava": None,
+        }
 
         self._iso_cache: dict[tuple[int, int], pygame.Surface] = {}
+
+    def id_to_material(self, block_id: str) -> VoxelMaterial | None:
+        return self.MATERIALS_BY_ID.get(str(block_id))
+
+    def material_to_id(self, material: VoxelMaterial | tuple) -> str:
+        if isinstance(material, VoxelMaterial):
+            return self.ID_BY_MATERIAL.get(material, "cobblestone")
+        return "cobblestone"
+
+    def get_hardness(self, material: VoxelMaterial | tuple | None) -> float:
+        if not isinstance(material, VoxelMaterial):
+            return 0.50
+        bid = self.ID_BY_MATERIAL.get(material, "dirt")
+        return float(self.HARDNESS_BY_ID.get(bid, 0.60))
+
+    def get_drop_id(self, material: VoxelMaterial | tuple | None) -> str | None:
+        if not isinstance(material, VoxelMaterial):
+            return None
+        bid = self.ID_BY_MATERIAL.get(material)
+        if bid is None:
+            return None
+        if bid in self.DROP_BY_ID:
+            return self.DROP_BY_ID[bid]
+        return bid
+
+    def get_display_name(self, block_id: str) -> str:
+        mat = self.MATERIALS_BY_ID.get(block_id)
+        return mat.name if mat is not None and mat.name else block_id.replace("_", " ").title()
 
     def render_isometric_icon(self, material: VoxelMaterial, size: int = 38) -> pygame.Surface:
         """

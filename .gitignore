@@ -5,3 +5,4 @@ __pycache__/
 AI/*.pth
 AI/*.npz
 Config/config.json
+Saves/

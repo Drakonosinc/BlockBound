@@ -13,11 +13,15 @@ from pygame.locals import (
     K_8,
     K_9,
     K_ESCAPE,
+    K_F5,
+    K_F9,
+    K_e,
     K_p,
     K_r,
     K_t,
     KEYDOWN,
     MOUSEBUTTONDOWN,
+    MOUSEBUTTONUP,
     MOUSEWHEEL,
     QUIT,
 )
@@ -34,13 +38,23 @@ from pyforgefx import ParticleEmitter, ScreenShake, ShockwaveManager
 
 from AI import AIHandler
 from Interface import Interface
-from World import BiomeWorldBuilder, HOTBAR_BLOCKS, MC_TEXTURES
+from World import (
+    CRAFTING_RECIPES,
+    HOTBAR_BLOCKS,
+    HOTBAR_SLOTS,
+    MC_TEXTURES,
+    TOTAL_SLOTS,
+    BiomeWorldBuilder,
+    DroppedItem3D,
+    SurvivalInventory,
+    WorldSaveManager,
+)
 
 
 _QUALITY_TO_SCALE_NATIVE = {
     0: 0.55,  # Fast (528x297, 120+ FPS)
-    1: 0.72,  # HD Balanced (691x389, crisp 60+ FPS)
-    2: 1.00,  # Native 100% (960x540, pixel-perfect 60 FPS)
+    1: 0.72,  # HD Balanced (691x389, crisp 100+ FPS)
+    2: 1.00,  # Native 100% (960x540, pixel-perfect 85+ FPS)
 }
 _QUALITY_TO_SCALE_FALLBACK = {
     0: 0.32,
@@ -54,7 +68,9 @@ _HOTBAR_KEYS = (K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8, K_9)
 class PyForgeCraftGame(Interface):
     """
     Authentic Minecraft-style Infinite 3D Voxel Sandbox & 3D AI Explorer built on
-    PyForge3D (100% agnostic 3D engine), PyForgeUI, PyForgeFX, and PyForgeAI.
+    PyForge3D (100% agnostic C99/NumPy 3D engine), PyForgeUI, PyForgeFX, and PyForgeAI.
+    Phase 2 features: Progressive 10-stage mining cracks, 3D spinning dropped items with magnetic pickup,
+    27-slot Survival Inventory & Crafting Bench ([E]), and compact JSON World Save/Load ([F5]/[F9]).
     """
 
     def __init__(self, width: int = 960, height: int = 540) -> None:
@@ -71,10 +87,9 @@ class PyForgeCraftGame(Interface):
         self.world_size: int = int(self.config.config_game.get("world_size", 16))
         self.crystals_per_world: int = int(self.config.config_game.get("crystals_per_world", 8))
 
-        self.camera = Camera3D(position=(4.5, 6.5, 4.5), yaw=0.35, pitch=-0.16, fov=74.0, near=0.15, far=30.0)
+        self.camera = Camera3D(position=(4.5, 6.5, 4.5), yaw=0.35, pitch=-0.16, fov=74.0, near=0.15, far=38.0)
         self.controller = FirstPersonController(self.camera, move_speed=5.8, mouse_sensitivity=0.0026)
 
-        # Dedicated preview camera & renderer so menu 3D diorama stays ultra-smooth without resizing main buffers
         self.preview_camera = Camera3D(position=(4.0, 10.0, -8.0), fov=62.0, near=0.2, far=38.0)
         self.preview_orbit = OrbitCamera(
             self.preview_camera,
@@ -108,6 +123,24 @@ class PyForgeCraftGame(Interface):
         self.shockwaves = ShockwaveManager()
         self.screen_shake = ScreenShake()
 
+        # Phase 2 Systems: Survival Inventory, 3D Dropped Items, Progressive Mining, World Save/Load
+        self.inventory = SurvivalInventory()
+        self.save_manager = WorldSaveManager(self.config.base_dir)
+        self.dropped_items: list[DroppedItem3D] = []
+        self.inventory_open: bool = False
+        self._inv_picked_slot: int | None = None
+        self._inv_slot_rects: list[tuple[int, pygame.Rect]] = []
+        self._inv_recipe_rects: list[tuple[int, pygame.Rect]] = []
+
+        self._mining_held: bool = False
+        self._mining_target: tuple[int, int, int] | None = None
+        self._mining_progress: float = 0.0
+        self._mining_chip_timer: float = 0.0
+
+        self._toast_text: str = ""
+        self._toast_color: tuple[int, int, int] = (74, 222, 128)
+        self._toast_timer: float = 0.0
+
         self.models = None
         self.ai_handler = AIHandler(self)
         self.ai_reward: float = 0.0
@@ -121,7 +154,7 @@ class PyForgeCraftGame(Interface):
         self._biome_preset: dict = {}
         self._world_generator = None
 
-        # First-person walking view-bobbing, break/place swing & HUD/hotbar surface caches (0.04ms HUD!)
+        # First-person walking view-bobbing, break/place swing & HUD/hotbar surface caches
         self._walk_bob_phase: float = 0.0
         self._walk_bob_amp: float = 0.0
         self._hand_swing_timer: float = 0.0
@@ -142,6 +175,16 @@ class PyForgeCraftGame(Interface):
         self.body = VoxelPhysicsBody(position=(4.5, 8.0, 4.5))
 
         self.reset_world(regenerate=True)
+
+    def show_toast(self, message: str, color: tuple[int, int, int] = (74, 222, 128), duration: float = 2.4) -> None:
+        self._toast_text = str(message)
+        self._toast_color = color
+        self._toast_timer = float(duration)
+
+    def invalidate_hud_caches(self) -> None:
+        self._hotbar_cache_key = None
+        self._hud_cache_key = None
+        self._hud_cache_timer = 1.0
 
     def _current_biome_name(self) -> str:
         cv = self.config.config_visuals
@@ -198,6 +241,11 @@ class PyForgeCraftGame(Interface):
         self.blocks_placed = 0
         self._hand_swing_timer = 0.0
         self._walk_bob_amp = 0.0
+        self._mining_held = False
+        self._mining_target = None
+        self._mining_progress = 0.0
+        self.inventory_open = False
+        self._inv_picked_slot = None
         self.particles.clear()
         self.shockwaves.clear()
 
@@ -220,12 +268,18 @@ class PyForgeCraftGame(Interface):
                 biome_name=biome_name,
                 seed=self.world_seed,
             )
+            self.dropped_items.clear()
+            self.inventory.reset_starter_kit()
         else:
+            for item in self.dropped_items:
+                self.scene.remove_mesh(item.mesh)
+            self.dropped_items.clear()
             for c in self.crystals:
                 c.collected = False
                 c.mesh.visible = True
 
         self._sync_renderer_visuals()
+        self.invalidate_hud_caches()
 
         water_lvl = int(self._biome_preset.get("water_level", 3))
         sx, top_y, sz = BiomeWorldBuilder.find_dry_spawn_xz(self.world, water_level=water_lvl)
@@ -244,6 +298,33 @@ class PyForgeCraftGame(Interface):
         self.running = False
         self.game_over = True
         self.exit = True
+
+    def save_world_action(self, path: str | None = None) -> bool:
+        ok, edits = self.save_manager.save_game(self, path=path)
+        if ok:
+            self.play_sfx(self.sound_click)
+            self.show_toast(f"World Saved! ({edits} edits)", color=(74, 222, 128))
+        return ok
+
+    def load_world_action(self, path: str | None = None) -> bool:
+        ok, edits = self.save_manager.load_game(self, path=path)
+        if ok:
+            self.play_sfx(self.sound_crystal)
+            self.show_toast(f"World Loaded! ({edits} edits)", color=(56, 189, 248))
+        else:
+            self.show_toast("No saved world found!", color=(248, 113, 113))
+        return ok
+
+    def toggle_inventory(self, force_state: bool | None = None) -> None:
+        new_state = (not self.inventory_open) if force_state is None else bool(force_state)
+        self.inventory_open = new_state
+        self._inv_picked_slot = None
+        self._mining_held = False
+        self._mining_target = None
+        self._mining_progress = 0.0
+        if self.main == -1 and self.mode_game.get("Player"):
+            self.controller.set_mouse_capture(not self.inventory_open)
+        self.play_sfx(self.sound_click)
 
     def _emit_3d_fx(
         self,
@@ -269,35 +350,74 @@ class PyForgeCraftGame(Interface):
         if shockwave:
             self.shockwaves.spawn(sx, sy, max_radius=54.0, speed=210.0, color=color, width=3)
 
+    def _spawn_dropped_item(self, item_id: str, x: float, y: float, z: float) -> DroppedItem3D | None:
+        dropped = DroppedItem3D.spawn(item_id, x, y, z)
+        if dropped is not None:
+            self.dropped_items.append(dropped)
+            self.scene.add_mesh(dropped.mesh)
+        return dropped
+
     def break_targeted_block(self) -> bool:
         self._hand_swing_timer = 0.22
         if self.current_hit is None:
             return False
         bx, by, bz = self.current_hit.block_pos
-        # Protect bedrock layer y=0 from breaking into void in survival mode
-        if by <= 0 and not self.fly_mode and self.world.get_block(bx, by, bz) == MC_TEXTURES.BEDROCK:
+        broken_mat = self.world.get_block(bx, by, bz)
+        if by <= 0 and not self.fly_mode and broken_mat == MC_TEXTURES.BEDROCK:
             return False
         col = self.current_hit.color
         if self.world.remove_block(bx, by, bz):
             self.blocks_broken += 1
+            self._mining_target = None
+            self._mining_progress = 0.0
             self.play_sfx(self.sound_break)
             self._emit_3d_fx((bx + 0.5, by + 0.5, bz + 0.5), col, count=18, shockwave=False)
             self.screen_shake.trigger(intensity=2.6, duration=0.09)
+            # In Survival mode, pop out a real 3D spinning mini-block item!
+            if not self.fly_mode:
+                drop_id = MC_TEXTURES.get_drop_id(broken_mat)
+                if drop_id is not None:
+                    self._spawn_dropped_item(drop_id, bx + 0.5, by + 0.55, bz + 0.5)
             return True
         return False
 
     def place_targeted_block(self) -> bool:
         if self.current_hit is None:
             return False
+        bx, by, bz = self.current_hit.block_pos
+        # Right-clicking a placed Crafting Table opens the Inventory & Crafting Bench!
+        if self.world.get_block(bx, by, bz) == MC_TEXTURES.CRAFTING_TABLE and not self.inventory_open:
+            self.toggle_inventory(force_state=True)
+            return False
+
         ax, ay, az = self.current_hit.adjacent_pos
         if self.body.intersects_block(ax, ay, az):
             return False
+
+        slot_idx = self.selected_slot % HOTBAR_SLOTS
+        stack = self.inventory.get_slot(slot_idx)
+        if stack is None:
+            if self.fly_mode:
+                # Creative fallback if slot empty
+                bdef = HOTBAR_BLOCKS[slot_idx % len(HOTBAR_BLOCKS)]
+                mat = bdef.material
+                preview_col = bdef.preview_color
+            else:
+                return False
+        else:
+            mat = stack.material
+            if mat is None:
+                return False
+            preview_col = mat.top
+
         self._hand_swing_timer = 0.20
-        block_def = HOTBAR_BLOCKS[self.selected_slot % len(HOTBAR_BLOCKS)]
-        self.world.set_block(ax, ay, az, block_def.material)
+        self.world.set_block(ax, ay, az, mat)
+        if not self.fly_mode and stack is not None:
+            self.inventory.consume_slot(slot_idx, 1)
+            self.invalidate_hud_caches()
         self.blocks_placed += 1
         self.play_sfx(self.sound_place)
-        self._emit_3d_fx((ax + 0.5, ay + 0.5, az + 0.5), block_def.preview_color, count=10, shockwave=True)
+        self._emit_3d_fx((ax + 0.5, ay + 0.5, az + 0.5), preview_col, count=10, shockwave=True)
         return True
 
     def _is_point_in_liquid(self, x: float, y: float, z: float) -> bool:
@@ -307,7 +427,6 @@ class PyForgeCraftGame(Interface):
         return self.world.has_block(bx, by, bz) and not self.world.is_solid(bx, by, bz)
 
     def _cycle_time_of_day(self) -> None:
-        # Cycle cleanly: Dawn (0.04) -> Noon (0.25) -> Sunset (0.495) -> Midnight (0.76)
         stops = (0.04, 0.25, 0.495, 0.76)
         cur = self.sky_dome.time_of_day
         for st in stops:
@@ -357,6 +476,65 @@ class PyForgeCraftGame(Interface):
                 c.y = c.base_y + math.sin(self._elapsed * 3.0 + c.phase) * 0.20
                 c.mesh.transform.y = c.y
 
+    def _update_dropped_items(self, dt: float) -> None:
+        if not self.dropped_items:
+            return
+        p_pos = self.body.position
+        still_active: list[DroppedItem3D] = []
+        picked_any = False
+        for item in self.dropped_items:
+            if item.update(dt, self.world, p_pos):
+                added = self.inventory.add_item(item.item_id, 1)
+                if added > 0:
+                    picked_any = True
+                self.scene.remove_mesh(item.mesh)
+            elif not item.collected and item.age < 180.0 and item.y > -12.0:
+                still_active.append(item)
+            else:
+                self.scene.remove_mesh(item.mesh)
+        self.dropped_items = still_active
+        if picked_any:
+            self.play_sfx(self.sound_click)
+            self.invalidate_hud_caches()
+
+    def _update_progressive_mining(self, dt: float) -> None:
+        if not self._mining_held or self.inventory_open or self.fly_mode or self.current_hit is None:
+            self._mining_target = None
+            self._mining_progress = 0.0
+            return
+
+        target_pos = self.current_hit.block_pos
+        mat = self.world.get_block(*target_pos)
+        if mat is None or (target_pos[1] <= 0 and mat == MC_TEXTURES.BEDROCK):
+            self._mining_target = None
+            self._mining_progress = 0.0
+            return
+
+        if target_pos != self._mining_target:
+            self._mining_target = target_pos
+            self._mining_progress = 0.0
+            self._mining_chip_timer = 0.0
+
+        hardness = max(0.12, MC_TEXTURES.get_hardness(mat))
+        self._mining_progress += dt / hardness
+        if self._hand_swing_timer <= 0.02:
+            self._hand_swing_timer = 0.20
+
+        self._mining_chip_timer += dt
+        if self._mining_chip_timer >= 0.14:
+            self._mining_chip_timer = 0.0
+            bx, by, bz = target_pos
+            self._emit_3d_fx((bx + 0.5, by + 0.5, bz + 0.5), self.current_hit.color, count=5, shockwave=False)
+
+        if self._mining_progress >= 1.0:
+            self.break_targeted_block()
+
+    def _current_block_overlays(self) -> dict | None:
+        if self._mining_target is None or self._mining_progress <= 0.02:
+            return None
+        stage = min(len(MC_TEXTURES.CRACK_TEXTURES) - 1, max(0, int(self._mining_progress * len(MC_TEXTURES.CRACK_TEXTURES))))
+        return {self._mining_target: MC_TEXTURES.CRACK_TEXTURES[stage]}
+
     def _check_crystal_pickups(self) -> None:
         px, py, pz = self.body.position
         nearest_dist = None
@@ -383,9 +561,9 @@ class PyForgeCraftGame(Interface):
                 self.ai_reward += (self._last_nearest_dist - nearest_dist) * 2.5
             self._last_nearest_dist = nearest_dist
 
-        # Spawn a fresh wave of crystals around the player's current location in infinite world when all collected
         if self.mode_game.get("Player") and self.crystals and all(c.collected for c in self.crystals):
-            self.scene.clear()
+            for c in self.crystals:
+                self.scene.remove_mesh(c.mesh)
             self.crystals = BiomeWorldBuilder.spawn_crystals_around(
                 self.world,
                 self.scene,
@@ -406,12 +584,13 @@ class PyForgeCraftGame(Interface):
         fly_mode: bool = False,
         swim_up: bool = False,
     ) -> None:
-        # Advance continuous sky day/night cycle & smoothly sync sunlight + atmospheric fog
+        if self._toast_timer > 0.0:
+            self._toast_timer = max(0.0, self._toast_timer - dt)
+
         self.sky_dome.update(dt)
         self.sky_dome.sync_lighting(self.renderer.light, self.renderer.fog)
         self._animate_crystals(dt)
 
-        # Infinite chunk streaming around player's live world position (at most 1 chunk generated per frame for smooth FPS)
         self.world.update_chunks_around(
             self.body.aabb.x,
             self.body.aabb.z,
@@ -429,7 +608,6 @@ class PyForgeCraftGame(Interface):
             self.body.vy = 0.0
             self.body.on_ground = False
         elif in_liquid:
-            # Minecraft-style water swimming: gentle sinking + Space swims upward smoothly
             orig_grav = self.body.gravity
             self.body.gravity = -4.2
             if swim_up:
@@ -441,7 +619,6 @@ class PyForgeCraftGame(Interface):
         else:
             self.body.step(self.world, dt, move_x=move_x, move_z=move_z)
 
-        # Update first-person walking view-bobbing & break/place swing timer
         horiz_speed = math.hypot(move_x, move_z)
         if horiz_speed > 0.25 and (self.body.on_ground or in_liquid) and not fly_mode:
             self._walk_bob_phase = (self._walk_bob_phase + dt * 9.5) % math.tau
@@ -456,9 +633,11 @@ class PyForgeCraftGame(Interface):
         bob_y = math.sin(self._walk_bob_phase * 2.0) * 0.045 * self._walk_bob_amp
         self.camera.position = (float(eye_pos[0]), float(eye_pos[1]) + bob_y, float(eye_pos[2]))
         self.current_hit = self.world.raycast(self.camera.position, self.camera.forward, max_distance=8.0, skip_non_solid=True)
+
+        self._update_progressive_mining(dt)
+        self._update_dropped_items(dt)
         self._check_crystal_pickups()
 
-        # Check void fall
         if self.body.aabb.y < -6.5:
             self.fell_into_void = True
             self.ai_reward -= 15.0
@@ -467,6 +646,34 @@ class PyForgeCraftGame(Interface):
             else:
                 self.play_sfx(self.sound_gameover)
                 self.change_mains({"main": 1})
+
+    def _handle_inventory_click(self, pos: tuple[int, int]) -> None:
+        # 1. Check inventory slot click (pick/swap/stack-merge!)
+        for slot_idx, rect in self._inv_slot_rects:
+            if rect.collidepoint(pos):
+                if self._inv_picked_slot is None:
+                    if self.inventory.get_slot(slot_idx) is not None:
+                        self._inv_picked_slot = slot_idx
+                        self.play_sfx(self.sound_click)
+                else:
+                    if self._inv_picked_slot != slot_idx:
+                        self.inventory.swap_slots(self._inv_picked_slot, slot_idx)
+                        self.invalidate_hud_caches()
+                    self._inv_picked_slot = None
+                    self.play_sfx(self.sound_click)
+                return
+
+        # 2. Check Crafting Bench recipe click
+        for r_idx, rect in self._inv_recipe_rects:
+            if rect.collidepoint(pos):
+                recipe = CRAFTING_RECIPES[r_idx]
+                if self.inventory.craft(recipe):
+                    self.play_sfx(self.sound_place)
+                    self.invalidate_hud_caches()
+                    self.show_toast(f"Crafted {recipe.output_count}x {MC_TEXTURES.get_display_name(recipe.output_id)}!")
+                else:
+                    self.show_toast("Missing ingredients!", color=(248, 113, 113), duration=1.5)
+                return
 
     def handle_events(self) -> None:
         ck = self.config.config_keys
@@ -477,21 +684,36 @@ class PyForgeCraftGame(Interface):
             if self.main == 6:
                 self.keys_menu.event_keys(event)
 
-            if self.main == -1 and self.mode_game.get("Player"):
+            if self.main == -1 and self.mode_game.get("Player") and not self.inventory_open:
                 if self.controller.handle_event(event):
                     continue
 
             if event.type == KEYDOWN:
-                if event.key in (K_p, K_ESCAPE):
+                if event.key == K_e and self.main == -1 and self.mode_game.get("Player"):
+                    self.toggle_inventory()
+                elif event.key in (K_p, K_ESCAPE):
                     if self.main == -1:
-                        self.change_mains({"main": 3})
+                        if self.inventory_open:
+                            self.toggle_inventory(force_state=False)
+                        else:
+                            self._mining_held = False
+                            self.change_mains({"main": 3})
                     elif self.main == 3:
+                        self.change_mains({"main": -1})
+                elif event.key == K_F5 and self.main in (-1, 3) and self.mode_game.get("Player"):
+                    self.save_world_action()
+                elif event.key == K_F9 and self.main in (-1, 3) and self.mode_game.get("Player"):
+                    if self.load_world_action() and self.main == 3:
                         self.change_mains({"main": -1})
                 elif self.main == 1 and event.key == K_r:
                     self.change_mains({"main": -1, "command": self.reset_world})
-                elif self.main == -1 and self.mode_game.get("Player"):
+                elif self.main == -1 and self.mode_game.get("Player") and not self.inventory_open:
                     if event.key == ck["key_fly"]:
                         self.fly_mode = not self.fly_mode
+                        self._mining_held = False
+                        self._mining_target = None
+                        self._mining_progress = 0.0
+                        self.invalidate_hud_caches()
                     elif event.key == K_t:
                         self._cycle_time_of_day()
                     elif event.key == ck["key_jump"] and not self.fly_mode:
@@ -499,30 +721,39 @@ class PyForgeCraftGame(Interface):
                             self.play_sfx(self.sound_jump)
                     elif event.key in _HOTBAR_KEYS:
                         idx = _HOTBAR_KEYS.index(event.key)
-                        if idx < len(HOTBAR_BLOCKS):
+                        if idx < HOTBAR_SLOTS:
                             self.selected_slot = idx
-            elif event.type == MOUSEWHEEL and self.main == -1 and self.mode_game.get("Player"):
-                self.selected_slot = (self.selected_slot - event.y) % len(HOTBAR_BLOCKS)
+            elif event.type == MOUSEWHEEL and self.main == -1 and self.mode_game.get("Player") and not self.inventory_open:
+                self.selected_slot = (self.selected_slot - event.y) % HOTBAR_SLOTS
             elif event.type == MOUSEBUTTONDOWN and self.main == -1 and self.mode_game.get("Player"):
-                if not self.controller.mouse_captured:
+                if self.inventory_open:
+                    if event.button == 1:
+                        self._handle_inventory_click(event.pos)
+                elif not self.controller.mouse_captured:
                     self.controller.set_mouse_capture(True)
                 elif event.button == 1:
-                    self.break_targeted_block()
+                    if self.fly_mode:
+                        self.break_targeted_block()
+                    else:
+                        self._mining_held = True
+                        self._hand_swing_timer = 0.20
                 elif event.button == 3:
                     self.place_targeted_block()
+            elif event.type == MOUSEBUTTONUP and event.button == 1:
+                self._mining_held = False
+                self._mining_target = None
+                self._mining_progress = 0.0
 
     def _draw_first_person_held_block(self) -> None:
-        """Draw the classic Minecraft bottom-right first-person 3D held block with view-bobbing & swing punch."""
-        if not self.mode_game.get("Player"):
+        """Draw the bottom-right first-person 3D held block (or blocky hand if slot is empty) with bobbing & swing."""
+        if not self.mode_game.get("Player") or self.inventory_open:
             return
-        bdef = HOTBAR_BLOCKS[self.selected_slot % len(HOTBAR_BLOCKS)]
-        held_surf = MC_TEXTURES.render_isometric_icon(bdef.material, size=138)
+        slot_idx = self.selected_slot % HOTBAR_SLOTS
+        stack = self.inventory.get_slot(slot_idx)
 
-        # Walking view-bob offset
         bob_x = math.cos(self._walk_bob_phase) * 14.0 * self._walk_bob_amp
         bob_y = abs(math.sin(self._walk_bob_phase)) * 12.0 * self._walk_bob_amp
 
-        # Punch/place forward swing animation arc
         swing_x = 0.0
         swing_y = 0.0
         angle = 0.0
@@ -532,6 +763,15 @@ class PyForgeCraftGame(Interface):
             swing_x = -arc * 48.0
             swing_y = -arc * 32.0
             angle = arc * 26.0
+
+        if stack is not None and stack.material is not None:
+            held_surf = MC_TEXTURES.render_isometric_icon(stack.material, size=134)
+        else:
+            # Classic blocky Minecraft first-person forearm when holding empty hand
+            held_surf = pygame.Surface((110, 120), pygame.SRCALPHA)
+            pygame.draw.polygon(held_surf, (206, 158, 122), [(32, 18), (92, 34), (78, 118), (18, 102)])
+            pygame.draw.polygon(held_surf, (168, 124, 92), [(18, 102), (32, 18), (44, 24), (30, 108)])
+            pygame.draw.polygon(held_surf, (94, 66, 46), [(32, 18), (92, 34), (78, 118), (18, 102)], 2)
 
         if abs(angle) > 1.0:
             held_surf = pygame.transform.rotate(held_surf, angle)
@@ -551,40 +791,176 @@ class PyForgeCraftGame(Interface):
         self._underwater_overlay.fill(tint)
         self.screen.blit(self._underwater_overlay, (0, 0))
 
+    def draw_toast_banner(self) -> None:
+        if self._toast_timer <= 0.0 or not self._toast_text:
+            return
+        alpha = min(255, int(min(1.0, self._toast_timer / 0.4) * 255))
+        txt_s = self.font_ui.render(self._toast_text, True, self._toast_color)
+        pad_x, pad_y = 18, 8
+        bw = txt_s.get_width() + pad_x * 2
+        bh = txt_s.get_height() + pad_y * 2
+        surf = pygame.Surface((bw, bh), pygame.SRCALPHA)
+        pygame.draw.rect(surf, (12, 18, 32, int(alpha * 0.85)), (0, 0, bw, bh), border_radius=8)
+        pygame.draw.rect(surf, (*self._toast_color, alpha), (0, 0, bw, bh), 2, border_radius=8)
+        txt_s.set_alpha(alpha)
+        surf.blit(txt_s, (pad_x, pad_y))
+        self.screen.blit(surf, ((self.WIDTH - bw) // 2, 18))
+
+    def _draw_inventory_modal(self) -> None:
+        """Render the interactive [E] Minecraft 27-slot Survival Inventory & Crafting Bench overlay."""
+        self.filt(self.WIDTH, self.HEIGHT, 165, (6, 10, 22))
+        modal_w = min(self.WIDTH - 48, 840)
+        modal_h = min(self.HEIGHT - 52, 438)
+        mx = (self.WIDTH - modal_w) // 2
+        my = (self.HEIGHT - modal_h) // 2
+
+        panel = pygame.Surface((modal_w, modal_h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (18, 22, 34, 238), (0, 0, modal_w, modal_h), border_radius=10)
+        pygame.draw.rect(panel, (92, 172, 238, 240), (0, 0, modal_w, modal_h), 2, border_radius=10)
+        self.screen.blit(panel, (mx, my))
+
+        # Header
+        title_s = self.font_ui.render("INVENTORY & CRAFTING BENCH", True, self.GOLDEN)
+        self.screen.blit(title_s, (mx + 20, my + 14))
+        close_hint = self.font_small.render("[E] / [ESC] Close  |  Click two slots to swap  |  Click recipe to craft", True, (185, 205, 225))
+        self.screen.blit(close_hint, (mx + 20, my + 44))
+
+        mouse_pos = pygame.mouse.get_pos()
+        hover_label = ""
+
+        # Left pane: Backpack (slots 9..26) + Hotbar (slots 0..8)
+        slot_sz = 46 if modal_w >= 800 else 40
+        gap = 5
+        grid_x = mx + 20
+        bp_y = my + 92
+
+        bp_lbl = self.font_small.render("BACKPACK (18 Slots)", True, self.SKYBLUE)
+        self.screen.blit(bp_lbl, (grid_x, bp_y - 22))
+
+        self._inv_slot_rects = []
+        icon_sz = slot_sz - 10
+
+        def _draw_slot(slot_idx: int, sx: int, sy: int) -> None:
+            nonlocal hover_label
+            rect = pygame.Rect(sx, sy, slot_sz, slot_sz)
+            self._inv_slot_rects.append((slot_idx, rect))
+            is_picked = self._inv_picked_slot == slot_idx
+            is_hover = rect.collidepoint(mouse_pos)
+            bg_col = (72, 82, 104) if is_picked else ((54, 62, 78) if is_hover else (34, 38, 50))
+            pygame.draw.rect(self.screen, bg_col, rect, border_radius=4)
+            border_c = self.GOLDEN if is_picked else ((130, 210, 255) if is_hover else (82, 88, 104))
+            pygame.draw.rect(self.screen, border_c, rect, 2 if (is_picked or is_hover) else 1, border_radius=4)
+
+            st = self.inventory.get_slot(slot_idx)
+            if st is not None and st.material is not None:
+                icon = MC_TEXTURES.render_isometric_icon(st.material, size=icon_sz)
+                self.screen.blit(icon, (sx + (slot_sz - icon_sz) // 2, sy + (slot_sz - icon_sz) // 2))
+                cnt_txt = "∞" if self.fly_mode else str(st.count)
+                cnt_sh = self.font_small.render(cnt_txt, True, (10, 12, 18))
+                cnt_fg = self.font_small.render(cnt_txt, True, (255, 255, 255))
+                cx_t = sx + slot_sz - cnt_fg.get_width() - 3
+                cy_t = sy + slot_sz - cnt_fg.get_height() - 1
+                self.screen.blit(cnt_sh, (cx_t + 1, cy_t + 1))
+                self.screen.blit(cnt_fg, (cx_t, cy_t))
+                if is_hover:
+                    hover_label = f"{st.name} (x{st.count})"
+
+        # 2 rows of 9 backpack slots (9..26)
+        for row in range(2):
+            for col in range(9):
+                s_idx = HOTBAR_SLOTS + row * 9 + col
+                _draw_slot(s_idx, grid_x + col * (slot_sz + gap), bp_y + row * (slot_sz + gap))
+
+        # 1 row of 9 hotbar slots (0..8)
+        hb_y = bp_y + 2 * (slot_sz + gap) + 34
+        hb_lbl = self.font_small.render("HOTBAR (Keys 1-9)", True, self.GOLDEN)
+        self.screen.blit(hb_lbl, (grid_x, hb_y - 22))
+        for col in range(9):
+            _draw_slot(col, grid_x + col * (slot_sz + gap), hb_y)
+
+        # Quick controls footer on left side
+        foot_y = hb_y + slot_sz + 22
+        foot_txt = self.font_small.render("[F5] Save   |   [F9] Load   |   [F] Fly", True, (165, 190, 215))
+        self.screen.blit(foot_txt, (grid_x, foot_y))
+        if hover_label:
+            hov_s = self.font_small.render(f"Item: {hover_label}", True, self.GOLDEN)
+            self.screen.blit(hov_s, (grid_x, foot_y + 22))
+
+        # Right pane: Crafting Bench Recipes
+        craft_x = grid_x + 9 * (slot_sz + gap) + 16
+        craft_w = max(210, mx + modal_w - craft_x - 16)
+        craft_y = my + 68
+        c_lbl = self.font_small.render("CRAFTING RECIPES (Click to Craft)", True, (74, 222, 128))
+        self.screen.blit(c_lbl, (craft_x, craft_y))
+
+        self._inv_recipe_rects = []
+        row_h = 34
+        ry = craft_y + 20
+        for r_idx, recipe in enumerate(CRAFTING_RECIPES):
+            if ry + row_h > my + modal_h - 6:
+                break
+            rect = pygame.Rect(craft_x, ry, craft_w, row_h - 3)
+            self._inv_recipe_rects.append((r_idx, rect))
+            can = self.inventory.can_craft(recipe)
+            hov = rect.collidepoint(mouse_pos)
+            bg = (28, 64, 46) if (can and hov) else ((22, 46, 36) if can else (28, 30, 40))
+            bd = (74, 222, 128) if can else (68, 72, 86)
+            pygame.draw.rect(self.screen, bg, rect, border_radius=5)
+            pygame.draw.rect(self.screen, bd, rect, 2 if (can and hov) else 1, border_radius=5)
+
+            out_mat = MC_TEXTURES.id_to_material(recipe.output_id)
+            if out_mat is not None:
+                ic = MC_TEXTURES.render_isometric_icon(out_mat, size=24)
+                self.screen.blit(ic, (rect.x + 5, rect.y + 3))
+
+            out_title = f"{recipe.output_count}x {MC_TEXTURES.get_display_name(recipe.output_id)}"
+            title_c = (240, 255, 245) if can else (140, 146, 160)
+            ing_c = (134, 239, 172) if can else (180, 110, 115)
+            t1 = self.font_small.render(out_title, True, title_c)
+            t1 = pygame.transform.smoothscale(t1, (min(craft_w - 42, int(t1.get_width() * 0.88)), 13))
+            t2 = self.font_small.render(recipe.ingredients_text(), True, ing_c)
+            t2_w = min(craft_w - 42, int(t2.get_width() * 0.78))
+            t2 = pygame.transform.smoothscale(t2, (max(20, t2_w), 11))
+            self.screen.blit(t1, (rect.x + 34, rect.y + 2))
+            self.screen.blit(t2, (rect.x + 34, rect.y + 17))
+            ry += row_h
+
     def _get_cached_hotbar(self) -> tuple[pygame.Surface, tuple[int, int]]:
-        num_slots = len(HOTBAR_BLOCKS)
         slot_size = 48 if self.WIDTH >= 860 else 42
-        sel = self.selected_slot % num_slots
-        key = (sel, self.WIDTH, self.HEIGHT)
+        sel = self.selected_slot % HOTBAR_SLOTS
+        sig = tuple((st.item_id, st.count) if st is not None else None for st in self.inventory.slots[:HOTBAR_SLOTS])
+        key = (sel, self.WIDTH, self.HEIGHT, self.fly_mode, sig)
         if self._hotbar_cache_key == key and self._hotbar_cache_surf is not None:
             return self._hotbar_cache_surf, self._hotbar_cache_pos
 
         gap = 4
         pad = 8
-        total_w = num_slots * slot_size + (num_slots - 1) * gap + pad * 2
+        total_w = HOTBAR_SLOTS * slot_size + (HOTBAR_SLOTS - 1) * gap + pad * 2
         hint_h = 30
         total_h = hint_h + slot_size + 18
-        surf = pygame.Surface((total_w + 16, total_h), pygame.SRCALPHA)
 
-        bar_x_local = 8
-        bar_y_local = hint_h + 6
-
-        # Hint label centered above the hotbar
-        sel_name = HOTBAR_BLOCKS[sel].name
-        hint_txt = f"{sel_name}  |  L:Break  R:Place  [T] Sky  [F] Fly"
+        sel_stack = self.inventory.get_slot(sel)
+        sel_name = sel_stack.name if sel_stack is not None else "Empty Hand"
+        hint_txt = f"{sel_name}  |  [E] Craft  [T] Sky  [F] Fly  [F5] Save"
         hint_s = self.font_small.render(hint_txt, True, self.WHITE)
         hint_shadow = self.font_small.render(hint_txt, True, (18, 22, 32))
-        hx = max(0, (surf.get_width() - hint_s.get_width()) // 2)
+
+        surf_w = max(total_w + 16, hint_s.get_width() + 20)
+        surf = pygame.Surface((surf_w, total_h), pygame.SRCALPHA)
+
+        bar_x_local = (surf_w - total_w) // 2
+        bar_y_local = hint_h + 6
+
+        hx = max(0, (surf_w - hint_s.get_width()) // 2)
         surf.blit(hint_shadow, (hx + 1, 5))
         surf.blit(hint_s, (hx, 4))
 
-        # Classic stone/obsidian dark translucent Minecraft hotbar backing
         bar_rect = pygame.Rect(bar_x_local, bar_y_local - 6, total_w, slot_size + 12)
         pygame.draw.rect(surf, (22, 24, 30, 210), bar_rect, border_radius=4)
         pygame.draw.rect(surf, (92, 96, 108, 235), bar_rect, 2, border_radius=4)
 
         icon_sz = slot_size - 10
-        for idx, bdef in enumerate(HOTBAR_BLOCKS):
+        for idx in range(HOTBAR_SLOTS):
             sx = bar_x_local + pad + idx * (slot_size + gap)
             sy = bar_y_local
             slot_rect = pygame.Rect(sx, sy, slot_size, slot_size)
@@ -593,8 +969,18 @@ class PyForgeCraftGame(Interface):
             pygame.draw.rect(surf, (42, 46, 56) if not is_sel else (62, 68, 82), slot_rect, border_radius=3)
             pygame.draw.rect(surf, (26, 28, 34), slot_rect.inflate(-4, -4), 1, border_radius=2)
 
-            icon = MC_TEXTURES.render_isometric_icon(bdef.material, size=icon_sz)
-            surf.blit(icon, (sx + (slot_size - icon_sz) // 2, sy + (slot_size - icon_sz) // 2 + 1))
+            st = self.inventory.get_slot(idx)
+            if st is not None and st.material is not None:
+                icon = MC_TEXTURES.render_isometric_icon(st.material, size=icon_sz)
+                surf.blit(icon, (sx + (slot_size - icon_sz) // 2, sy + (slot_size - icon_sz) // 2 + 1))
+
+                cnt_str = "∞" if self.fly_mode else str(st.count)
+                cnt_sh = self.font_small.render(cnt_str, True, (10, 12, 18))
+                cnt_fg = self.font_small.render(cnt_str, True, (255, 255, 255))
+                cx_t = sx + slot_size - cnt_fg.get_width() - 3
+                cy_t = sy + slot_size - cnt_fg.get_height() - 1
+                surf.blit(cnt_sh, (cx_t + 1, cy_t + 1))
+                surf.blit(cnt_fg, (cx_t, cy_t))
 
             if is_sel:
                 pygame.draw.rect(surf, (250, 248, 235), slot_rect.inflate(4, 4), 3, border_radius=4)
@@ -621,7 +1007,7 @@ class PyForgeCraftGame(Interface):
         )
         time_lbl = self._time_of_day_label()
         chunk_count = len(self.world.chunks) if hasattr(self.world, "chunks") else 1
-        key = (mode_tag, int(self.clock.get_fps()), time_lbl, int(px), int(py), int(pz), chunk_count, self.score)
+        key = (mode_tag, int(self.clock.get_fps()), time_lbl, int(px), int(py), int(pz), chunk_count, self.score, len(self.dropped_items))
 
         if self._hud_cache_surf is not None and self._hud_cache_timer < 0.12 and self._hud_cache_key == key:
             return self._hud_cache_surf
@@ -639,7 +1025,7 @@ class PyForgeCraftGame(Interface):
         lines = (
             (f"{mode_tag}  |  FPS: {self.clock.get_fps():.0f} ({backend_tag})  |  Sky: {time_lbl} [T]", self.SKYBLUE, 6),
             (f"XYZ: ({px:.1f}, {py:.1f}, {pz:.1f})  |  Chunks: {chunk_count}  |  Crystals: {self.score}", self.GOLDEN, 30),
-            (f"Biome: {live_biome}  |  Faces: {self.renderer.last_rendered_faces}", self.WHITE, 52),
+            (f"Biome: {live_biome}  |  Faces: {self.renderer.last_rendered_faces}  |  Drops: {len(self.dropped_items)}", self.WHITE, 52),
         )
         for text, col, ly in lines:
             sh = self.font_small.render(text, True, (8, 12, 22))
@@ -651,24 +1037,41 @@ class PyForgeCraftGame(Interface):
         return surf
 
     def _draw_hotbar_and_hud(self) -> None:
-        # 1. Crisp classic Minecraft center crosshair (+)
-        cx, cy = self.WIDTH // 2, self.HEIGHT // 2
-        cross_col = (255, 232, 118) if self.current_hit is not None else (242, 248, 255)
-        pygame.draw.line(self.screen, (16, 18, 24), (cx - 10, cy), (cx + 10, cy), 4)
-        pygame.draw.line(self.screen, (16, 18, 24), (cx, cy - 10), (cx, cy + 10), 4)
-        pygame.draw.line(self.screen, cross_col, (cx - 8, cy), (cx + 8, cy), 2)
-        pygame.draw.line(self.screen, cross_col, (cx, cy - 8), (cx, cy + 8), 2)
+        if not self.inventory_open:
+            # 1. Crisp classic Minecraft center crosshair (+)
+            cx, cy = self.WIDTH // 2, self.HEIGHT // 2
+            cross_col = (255, 232, 118) if self.current_hit is not None else (242, 248, 255)
+            pygame.draw.line(self.screen, (16, 18, 24), (cx - 10, cy), (cx + 10, cy), 4)
+            pygame.draw.line(self.screen, (16, 18, 24), (cx, cy - 10), (cx, cy + 10), 4)
+            pygame.draw.line(self.screen, cross_col, (cx - 8, cy), (cx + 8, cy), 2)
+            pygame.draw.line(self.screen, cross_col, (cx, cy - 8), (cx, cy + 8), 2)
 
-        # 2. First-person held 3D textured block in bottom-right
-        self._draw_first_person_held_block()
+            # Subtle mining progress bar right beneath crosshair while mining
+            if self._mining_target is not None and self._mining_progress > 0.02:
+                bw = 44
+                bx = cx - bw // 2
+                by = cy + 16
+                pygame.draw.rect(self.screen, (14, 16, 22), (bx - 1, by - 1, bw + 2, 6), border_radius=2)
+                fill_w = int(bw * min(1.0, self._mining_progress))
+                pygame.draw.rect(self.screen, (250, 204, 21), (bx, by, fill_w, 4), border_radius=2)
 
-        # 3. Cached top-left telemetry HUD (~0.02 ms/frame!)
+            # 2. First-person held 3D textured block in bottom-right
+            self._draw_first_person_held_block()
+
+        # 3. Cached top-left telemetry HUD
         self.screen.blit(self._get_cached_telemetry_hud(), (10, 10))
 
-        # 4. Cached 9-Slot Minecraft Isometric Textured Hotbar (~0.02 ms/frame!)
-        if self.mode_game.get("Player"):
+        # 4. Cached 9-Slot Minecraft Isometric Textured Hotbar (hidden when Inventory modal covers it)
+        if self.mode_game.get("Player") and not self.inventory_open:
             hotbar_surf, hotbar_pos = self._get_cached_hotbar()
             self.screen.blit(hotbar_surf, hotbar_pos)
+
+        # 5. Interactive Inventory & Crafting Bench overlay ([E])
+        if self.inventory_open:
+            self._draw_inventory_modal()
+
+        # 6. Toast banner (Save/Load/Crafting feedback)
+        self.draw_toast_banner()
 
     def render_frame(self) -> None:
         ox, oy = self.screen_shake.update(self.dt)
@@ -681,8 +1084,9 @@ class PyForgeCraftGame(Interface):
                 self.camera,
                 scene=self.scene,
                 voxel_world=self.world,
-                highlight_hit=self.current_hit if self.mode_game.get("Player") else None,
+                highlight_hit=self.current_hit if (self.mode_game.get("Player") and not self.inventory_open) else None,
                 sky_dome=self.sky_dome,
+                block_overlays=self._current_block_overlays(),
             )
             self._draw_underwater_tint()
             self.particles.draw(self.screen, offset=(ox, oy))
@@ -691,7 +1095,6 @@ class PyForgeCraftGame(Interface):
             self.draw_live_network_overlay()
         else:
             if self.main in (1, 3):
-                # Render paused/game-over 3D textured world behind translucent pause/gameover menu
                 self.renderer.render_scene(
                     self.screen,
                     self.camera,
@@ -721,23 +1124,27 @@ class PyForgeCraftGame(Interface):
             self.handle_events()
             if self.main == -1:
                 if self.mode_game.get("Player"):
-                    keys = pygame.key.get_pressed()
-                    vx, vy, vz = self.controller.get_desired_velocity(
-                        self.dt,
-                        key_forward=ck["key_forward"],
-                        key_backward=ck["key_backward"],
-                        key_left=ck["key_left"],
-                        key_right=ck["key_right"],
-                        key_up=ck["key_jump"],
-                    )
-                    self.step_simulation(
-                        self.dt,
-                        move_x=vx,
-                        move_z=vz,
-                        move_y=vy,
-                        fly_mode=self.fly_mode,
-                        swim_up=bool(keys[ck["key_jump"]]),
-                    )
+                    if not self.inventory_open:
+                        keys = pygame.key.get_pressed()
+                        vx, vy, vz = self.controller.get_desired_velocity(
+                            self.dt,
+                            key_forward=ck["key_forward"],
+                            key_backward=ck["key_backward"],
+                            key_left=ck["key_left"],
+                            key_right=ck["key_right"],
+                            key_up=ck["key_jump"],
+                        )
+                        self.step_simulation(
+                            self.dt,
+                            move_x=vx,
+                            move_z=vz,
+                            move_y=vy,
+                            fly_mode=self.fly_mode,
+                            swim_up=bool(keys[ck["key_jump"]]),
+                        )
+                    else:
+                        # Keep sky, toast timer, and floating crystals gently alive while browsing inventory
+                        self.step_simulation(self.dt, move_x=0.0, move_z=0.0, fly_mode=self.fly_mode)
                 elif self.mode_game.get("Training AI") or self.mode_game.get("AI"):
                     active_model = self.models if self.mode_game.get("Training AI") else self.model_training
                     mx, mz = self.ai_handler.step_ai(active_model, self.dt)

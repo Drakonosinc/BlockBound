@@ -8,17 +8,39 @@ from .BiomeWorld import (
     EnergyCrystal,
     InfiniteBiomeGenerator,
 )
+from .Inventory import (
+    BACKPACK_SLOTS,
+    CRAFTING_RECIPES,
+    HOTBAR_SLOTS,
+    MAX_STACK_SIZE,
+    TOTAL_SLOTS,
+    CraftingRecipe,
+    DroppedItem3D,
+    ItemStack,
+    SurvivalInventory,
+)
 from .MinecraftTextures import MC_TEXTURES, MinecraftTexturePack
+from .WorldSave import WorldSaveManager
 
 __all__ = [
+    "BACKPACK_SLOTS",
     "BIOME_PRESETS",
+    "CRAFTING_RECIPES",
     "HOTBAR_BLOCKS",
+    "HOTBAR_SLOTS",
     "LIGHTING_PRESETS",
+    "MAX_STACK_SIZE",
+    "MC_TEXTURES",
+    "TOTAL_SLOTS",
     "WORLD_PRESET_NAMES",
     "BiomeWorldBuilder",
     "BlockDef",
+    "CraftingRecipe",
+    "DroppedItem3D",
     "EnergyCrystal",
     "InfiniteBiomeGenerator",
-    "MC_TEXTURES",
+    "ItemStack",
     "MinecraftTexturePack",
+    "SurvivalInventory",
+    "WorldSaveManager",
 ]
