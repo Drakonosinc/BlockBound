@@ -15,6 +15,9 @@ from pygame.locals import (
     K_ESCAPE,
     K_F5,
     K_F9,
+    K_F11,
+    K_RETURN,
+    KMOD_ALT,
     K_e,
     K_p,
     K_r,
@@ -107,6 +110,7 @@ class PyForgeCraftGame(Interface):
             texture_lod_distance=64.0 if HAS_NATIVE_RASTERIZER else 28.0,
             voxel_outline_color=None,
         )
+        self.renderer.chunk_rebuild_budget_ms = 2.0
         self.preview_renderer = Renderer3D(
             width=420,
             height=300,
@@ -270,6 +274,7 @@ class PyForgeCraftGame(Interface):
                 load_radius=self.chunk_load_radius,
                 unload_radius=self.chunk_unload_radius,
                 max_new_per_call=12,
+                max_gen_ms=10.0,
             )
 
     def reset_world(self, regenerate: bool = True) -> None:
@@ -642,6 +647,7 @@ class PyForgeCraftGame(Interface):
             load_radius=self.chunk_load_radius,
             unload_radius=self.chunk_unload_radius,
             max_new_per_call=3,
+            max_gen_ms=2.2,
         )
 
         in_liquid = self._is_point_in_liquid(self.body.aabb.x, self.body.aabb.min_y + 0.35, self.body.aabb.z)
@@ -734,6 +740,10 @@ class PyForgeCraftGame(Interface):
                     continue
 
             if event.type == KEYDOWN:
+                if event.key == K_F11 or (event.key == K_RETURN and (event.mod & KMOD_ALT)):
+                    is_fs = self.toggle_fullscreen()
+                    self.show_toast("Fullscreen ON [F11]" if is_fs else "Windowed Resizable [F11]", color=(56, 189, 248), duration=1.8)
+                    continue
                 if event.key == K_e and self.main == -1 and self.mode_game.get("Player"):
                     self.toggle_inventory()
                 elif event.key in (K_p, K_ESCAPE):
@@ -1071,7 +1081,12 @@ class PyForgeCraftGame(Interface):
         self._hud_cache_timer = 0.0
         self._hud_cache_key = key
         live_biome = self._world_generator.get_biome_at(px, pz) if self._world_generator is not None else self._current_biome_name()
-        backend_tag = "C99" if self.renderer.native_active else "NP"
+        if self.renderer.native_active:
+            from pyforge3d.renderer.native_bridge import NATIVE_LIB
+            n_thr = NATIVE_LIB.pf3d_get_num_threads() if NATIVE_LIB is not None else 1
+            backend_tag = f"C99x{n_thr}"
+        else:
+            backend_tag = "NP"
 
         mid_metric = (
             f"Crystals: {self.score}"

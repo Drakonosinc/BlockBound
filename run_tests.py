@@ -289,6 +289,23 @@ class TestPyForgeCraft3D(unittest.TestCase):
             self.assertGreaterEqual(self.game.inventory.count_item("diamond_block"), 3)
             self.assertAlmostEqual(self.game.body.aabb.x, 11.5, places=2)
 
+    def test_11_resizable_maximize_window_and_fullscreen_toggle(self) -> None:
+        # Window starts resizable (OS Maximize button enabled!) with logical 960x540 dimensions
+        self.assertFalse(self.game.fullscreen)
+        self.assertEqual(self.game.screen.get_size(), (self.game.WIDTH, self.game.HEIGHT))
+        self.assertEqual(self.game.renderer.chunk_rebuild_budget_ms, 2.0)
+
+        # Toggle fullscreen ON and back OFF cleanly without breaking rendering
+        self.assertTrue(self.game.toggle_fullscreen())
+        self.assertTrue(self.game.fullscreen)
+        self.assertEqual(self.game.screen.get_size(), (self.game.WIDTH, self.game.HEIGHT))
+        self.game.render_frame()
+
+        self.assertFalse(self.game.toggle_fullscreen())
+        self.assertFalse(self.game.fullscreen)
+        self.assertEqual(self.game.screen.get_size(), (self.game.WIDTH, self.game.HEIGHT))
+        self.game.render_frame()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

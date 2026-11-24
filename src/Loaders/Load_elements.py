@@ -62,14 +62,39 @@ class LoadElements:
             pass
         self.WIDTH = int(width)
         self.HEIGHT = int(height)
-        self.screen = pygame.display.set_mode((self.WIDTH, self.HEIGHT))
-        pygame.display.set_caption("PyForgeCraft 3D — Voxel Sandbox & AI")
+        self.fullscreen: bool = False
+        self.screen = self._init_display_surface(fullscreen=False)
+        pygame.display.set_caption("PyForgeCraft 3D — Voxel Sandbox & AI [F11 Fullscreen]")
         self.config = Config()
         self.config.load_config()
         self.define_colors()
         self.load_fonts()
         self.load_sounds()
         self.load_AI()
+
+    def _init_display_surface(self, fullscreen: bool = False) -> pygame.Surface:
+        """
+        Create a hardware-scaled logical display surface that enables the OS Maximize button,
+        arbitrary window resizing, aspect-ratio preservation, and exact logical mouse mapping
+        (matching Space Pong's virtual-canvas approach via SDL2's zero-CPU SCALED pipeline).
+        """
+        base_flags = (pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE) | pygame.SCALED
+        try:
+            return pygame.display.set_mode((self.WIDTH, self.HEIGHT), base_flags)
+        except pygame.error:
+            fallback_flags = pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE
+            return pygame.display.set_mode((self.WIDTH, self.HEIGHT), fallback_flags)
+
+    def toggle_fullscreen(self) -> bool:
+        """Toggle between Fullscreen (SCALED) and Resizable/Maximizable Windowed mode."""
+        self.fullscreen = not self.fullscreen
+        was_grabbed = pygame.event.get_grab()
+        was_visible = pygame.mouse.get_visible()
+        self.screen = self._init_display_surface(fullscreen=self.fullscreen)
+        pygame.display.set_caption("PyForgeCraft 3D — Voxel Sandbox & AI [F11 Fullscreen]")
+        pygame.event.set_grab(was_grabbed)
+        pygame.mouse.set_visible(was_visible)
+        return self.fullscreen
 
     def define_colors(self):
         self.GRAY = (127, 127, 127)
