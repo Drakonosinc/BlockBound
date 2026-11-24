@@ -28,7 +28,7 @@ class MainMenu(BaseMenu):
     def render(self):
         self.draw_retro_backdrop(show_grid=True, show_particles=True)
         # Live rotating 3D Voxel Island preview on the right half of the Main Menu!
-        self.interface.render_menu_3d_preview((380, 125, self.WIDTH - 415, self.HEIGHT - 165))
+        self.interface.render_menu_3d_preview((380, 140, self.WIDTH - 415, self.HEIGHT - 178))
         self.draw_hud_frame((46, 175, 290, 205), accent_color=(34, 197, 94), bg_alpha=155, corner_size=14)
         self.draw_menu_title(self.interface.font_title, "PYFORGECRAFT 3D", (46, 36))
         self.draw_styled_label(

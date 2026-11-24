@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import random
 import pygame
 from pygame.locals import (
     K_1,
@@ -10,9 +9,13 @@ from pygame.locals import (
     K_4,
     K_5,
     K_6,
+    K_7,
+    K_8,
+    K_9,
     K_ESCAPE,
     K_p,
     K_r,
+    K_t,
     KEYDOWN,
     MOUSEBUTTONDOWN,
     MOUSEWHEEL,
@@ -23,18 +26,30 @@ from pyforge3d import (
     FirstPersonController,
     OrbitCamera,
     Renderer3D,
+    SkyDome3D,
     VoxelPhysicsBody,
 )
 from pyforgefx import ParticleEmitter, ScreenShake, ShockwaveManager
-from pyforgeui import RetroVisualFX
 
 from AI import AIHandler
 from Interface import Interface
-from World import BiomeWorldBuilder, HOTBAR_BLOCKS
+from World import BiomeWorldBuilder, HOTBAR_BLOCKS, MC_TEXTURES
+
+
+_QUALITY_TO_SCALE = {
+    0: 0.34,  # Fast (~45+ FPS)
+    1: 0.42,  # Balanced (~40 FPS, crisp pixel art)
+    2: 0.52,  # Crisp (~30 FPS, ultra-sharp)
+}
+
+_HOTBAR_KEYS = (K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8, K_9)
 
 
 class PyForgeCraftGame(Interface):
-    """Full 3D Minecraft-style Voxel Sandbox & 3D AI Explorer combining PyForge3D, PyForgeUI, PyForgeFX, and PyForgeAI."""
+    """
+    Authentic Minecraft-style Infinite 3D Voxel Sandbox & 3D AI Explorer built on
+    PyForge3D (100% agnostic 3D engine), PyForgeUI, PyForgeFX, and PyForgeAI.
+    """
 
     def __init__(self, width: int = 960, height: int = 540) -> None:
         super().__init__(width=width, height=height)
@@ -47,21 +62,40 @@ class PyForgeCraftGame(Interface):
         self.fly_mode: bool = False
         self.selected_slot: int = 0
         self.world_seed: int = 42
-        self.world_size: int = int(self.config.config_game.get("world_size", 12))
+        self.world_size: int = int(self.config.config_game.get("world_size", 16))
         self.crystals_per_world: int = int(self.config.config_game.get("crystals_per_world", 8))
 
-        self.camera = Camera3D(position=(6.0, 5.0, 6.0), yaw=0.0, pitch=-0.25, fov=72.0, near=0.15, far=42.0)
+        self.camera = Camera3D(position=(4.5, 6.5, 4.5), yaw=0.35, pitch=-0.16, fov=74.0, near=0.15, far=30.0)
         self.controller = FirstPersonController(self.camera, move_speed=5.8, mouse_sensitivity=0.0026)
-        self.preview_camera = Camera3D(position=(6.0, 8.0, -5.0), fov=65.0, near=0.2, far=45.0)
+
+        # Dedicated preview camera & renderer so menu 3D diorama stays ultra-smooth without resizing main buffers
+        self.preview_camera = Camera3D(position=(4.0, 10.0, -8.0), fov=62.0, near=0.2, far=38.0)
         self.preview_orbit = OrbitCamera(
             self.preview_camera,
-            target=(self.world_size * 0.5, 2.0, self.world_size * 0.5),
-            distance=self.world_size * 1.15,
-            azimuth=0.5,
-            elevation=0.48,
+            target=(4.0, 5.2, 4.0),
+            distance=17.5,
+            azimuth=0.55,
+            elevation=0.52,
         )
 
-        self.renderer = Renderer3D(width=self.WIDTH, height=self.HEIGHT)
+        self.renderer = Renderer3D(
+            width=self.WIDTH,
+            height=self.HEIGHT,
+            textured=True,
+            render_scale=0.42,
+            texture_lod_distance=18.0,
+            voxel_outline_color=None,
+        )
+        self.preview_renderer = Renderer3D(
+            width=420,
+            height=300,
+            textured=True,
+            render_scale=0.45,
+            texture_lod_distance=24.0,
+            voxel_outline_color=None,
+        )
+
+        self.sky_dome = SkyDome3D(time_of_day=0.25, day_speed=0.0022)
         self.particles = ParticleEmitter(max_particles=300)
         self.shockwaves = ShockwaveManager()
         self.screen_shake = ScreenShake()
@@ -77,17 +111,27 @@ class PyForgeCraftGame(Interface):
         self._elapsed: float = 0.0
         self._sky_preset: dict = {}
         self._biome_preset: dict = {}
+        self._world_generator = None
+
+        # First-person walking view-bobbing & break/place swing animation state
+        self._walk_bob_phase: float = 0.0
+        self._walk_bob_amp: float = 0.0
+        self._hand_swing_timer: float = 0.0
+        self._underwater_overlay: pygame.Surface | None = None
 
         self.world = None
         self.scene = None
         self.crystals = []
-        self.body = VoxelPhysicsBody(position=(6.5, 6.0, 6.5))
+        self.preview_world = None
+        self.preview_scene = None
+        self.preview_crystals = []
+        self.body = VoxelPhysicsBody(position=(4.5, 8.0, 4.5))
 
         self.reset_world(regenerate=True)
 
     def _current_biome_name(self) -> str:
         cv = self.config.config_visuals
-        biomes = cv.get("biomes", ["Emerald Overworld"])
+        biomes = cv.get("biomes", ["Infinite Overworld"])
         return biomes[int(cv.get("biome_value", 0)) % len(biomes)]
 
     def _current_lighting_name(self) -> str:
@@ -95,14 +139,38 @@ class PyForgeCraftGame(Interface):
         modes = cv.get("lighting_modes", ["Daylight"])
         return modes[int(cv.get("lighting_value", 0)) % len(modes)]
 
-    def apply_visual_settings(self) -> None:
-        """Rebuild lighting, fog, and biome terrain immediately when VisualsMenu settings change."""
-        render_dist = float(self.config.config_visuals.get("render_distance", 34.0))
-        light, fog, sky_preset = BiomeWorldBuilder.build_lighting_and_fog(self._current_lighting_name(), render_dist)
+    def _current_render_scale(self) -> float:
+        q_idx = int(self.config.config_visuals.get("quality_value", 1)) % 3
+        return _QUALITY_TO_SCALE.get(q_idx, 0.42)
+
+    def _sync_renderer_visuals(self) -> None:
+        cv = self.config.config_visuals
+        textured_on = bool(cv.get("textured_mode", True))
+        scale = self._current_render_scale()
+        render_dist = float(cv.get("render_distance", 26.0))
+        light, fog, sky_preset, sky_dome = BiomeWorldBuilder.build_lighting_and_fog(
+            self._current_lighting_name(),
+            render_dist,
+        )
+        self.sky_dome = sky_dome
+        self._sky_preset = sky_preset
+        self.camera.far = render_dist + 4.0
+
+        self.renderer.textured = textured_on
+        self.renderer.render_scale = scale
         self.renderer.light = light
         self.renderer.fog = fog
-        self.camera.far = render_dist + 4.0
-        self._sky_preset = sky_preset
+        self.renderer.voxel_outline_color = None if textured_on else self._biome_preset.get("outline", (24, 34, 48))
+
+        self.preview_renderer.textured = textured_on
+        self.preview_renderer.render_scale = min(0.50, scale + 0.04)
+        self.preview_renderer.light = light
+        self.preview_renderer.fog = fog
+        self.preview_renderer.voxel_outline_color = self.renderer.voxel_outline_color
+
+    def apply_visual_settings(self) -> None:
+        """Rebuild lighting, sky dome, quality scale, and procedural world immediately when VisualsMenu changes."""
+        self._sync_renderer_visuals()
         self.reset_world(regenerate=True)
 
     def reset_world(self, regenerate: bool = True) -> None:
@@ -113,39 +181,46 @@ class PyForgeCraftGame(Interface):
         self.ai_reward = 0.0
         self.blocks_broken = 0
         self.blocks_placed = 0
+        self._hand_swing_timer = 0.0
+        self._walk_bob_amp = 0.0
         self.particles.clear()
         self.shockwaves.clear()
 
-        render_dist = float(self.config.config_visuals.get("render_distance", 34.0))
-        light, fog, sky_preset = BiomeWorldBuilder.build_lighting_and_fog(self._current_lighting_name(), render_dist)
-        self.renderer.light = light
-        self.renderer.fog = fog
-        self._sky_preset = sky_preset
-
         if regenerate or self.world is None:
-            self.world, self.scene, self.crystals, self._biome_preset = BiomeWorldBuilder.generate_world(
+            biome_name = self._current_biome_name()
+            (
+                self.world,
+                self.scene,
+                self.crystals,
+                self._biome_preset,
+                self._world_generator,
+            ) = BiomeWorldBuilder.generate_world(
                 size=self.world_size,
-                biome_name=self._current_biome_name(),
+                biome_name=biome_name,
                 crystals_count=self.crystals_per_world,
                 seed=self.world_seed,
+                load_radius=2,
             )
-            show_outlines = bool(self.config.config_visuals.get("show_outlines", True))
-            self.renderer.voxel_outline_color = self._biome_preset["outline"] if show_outlines else None
+            self.preview_world, self.preview_scene, self.preview_crystals = BiomeWorldBuilder.build_preview_world(
+                biome_name=biome_name,
+                seed=self.world_seed,
+            )
         else:
             for c in self.crystals:
                 c.collected = False
                 c.mesh.visible = True
 
-        cx = self.world_size // 2
-        cz = self.world_size // 2
-        ground_y = self.world.get_highest_solid_y(cx, cz)
-        spawn_y = (ground_y + 2.4) if ground_y is not None else 5.0
-        self.body = VoxelPhysicsBody(position=(cx + 0.5, spawn_y, cz + 0.5), width=0.58, height=1.65, depth=0.58)
+        self._sync_renderer_visuals()
+
+        water_lvl = int(self._biome_preset.get("water_level", 3))
+        sx, top_y, sz = BiomeWorldBuilder.find_dry_spawn_xz(self.world, water_level=water_lvl)
+        spawn_y = top_y + 2.2
+        self.body = VoxelPhysicsBody(position=(sx + 0.5, spawn_y, sz + 0.5), width=0.58, height=1.65, depth=0.58)
         self.camera.position = self.body.eye_position
-        self.camera.yaw = 0.0
-        self.camera.pitch = -0.18
+        self.camera.yaw = 0.35
+        self.camera.pitch = -0.15
         self._last_nearest_dist = None
-        self.preview_orbit.target[:] = (self.world_size * 0.5, 2.0, self.world_size * 0.5)
+        self.preview_orbit.target[:] = (4.0, 5.2, 4.0)
         self.preview_orbit.sync_camera()
 
     def close_game(self) -> None:
@@ -155,7 +230,13 @@ class PyForgeCraftGame(Interface):
         self.game_over = True
         self.exit = True
 
-    def _emit_3d_fx(self, world_pos: tuple[float, float, float], color: tuple[int, int, int], count: int = 16, shockwave: bool = False) -> None:
+    def _emit_3d_fx(
+        self,
+        world_pos: tuple[float, float, float],
+        color: tuple[int, int, int],
+        count: int = 16,
+        shockwave: bool = False,
+    ) -> None:
         proj = self.camera.project_world_point(world_pos, self.WIDTH, self.HEIGHT)
         if proj is None:
             return
@@ -174,15 +255,19 @@ class PyForgeCraftGame(Interface):
             self.shockwaves.spawn(sx, sy, max_radius=54.0, speed=210.0, color=color, width=3)
 
     def break_targeted_block(self) -> bool:
+        self._hand_swing_timer = 0.22
         if self.current_hit is None:
             return False
         bx, by, bz = self.current_hit.block_pos
+        # Protect bedrock layer y=0 from breaking into void in survival mode
+        if by <= 0 and not self.fly_mode and self.world.get_block(bx, by, bz) == MC_TEXTURES.BEDROCK:
+            return False
         col = self.current_hit.color
         if self.world.remove_block(bx, by, bz):
             self.blocks_broken += 1
             self.play_sfx(self.sound_break)
             self._emit_3d_fx((bx + 0.5, by + 0.5, bz + 0.5), col, count=18, shockwave=False)
-            self.screen_shake.trigger(intensity=3.2, duration=0.10)
+            self.screen_shake.trigger(intensity=2.6, duration=0.09)
             return True
         return False
 
@@ -192,6 +277,7 @@ class PyForgeCraftGame(Interface):
         ax, ay, az = self.current_hit.adjacent_pos
         if self.body.intersects_block(ax, ay, az):
             return False
+        self._hand_swing_timer = 0.20
         block_def = HOTBAR_BLOCKS[self.selected_slot % len(HOTBAR_BLOCKS)]
         self.world.set_block(ax, ay, az, block_def.material)
         self.blocks_placed += 1
@@ -199,33 +285,61 @@ class PyForgeCraftGame(Interface):
         self._emit_3d_fx((ax + 0.5, ay + 0.5, az + 0.5), block_def.preview_color, count=10, shockwave=True)
         return True
 
+    def _is_point_in_liquid(self, x: float, y: float, z: float) -> bool:
+        if self.world is None:
+            return False
+        bx, by, bz = math.floor(x), math.floor(y), math.floor(z)
+        return self.world.has_block(bx, by, bz) and not self.world.is_solid(bx, by, bz)
+
+    def _cycle_time_of_day(self) -> None:
+        # Cycle cleanly: Dawn (0.04) -> Noon (0.25) -> Sunset (0.495) -> Midnight (0.76)
+        stops = (0.04, 0.25, 0.495, 0.76)
+        cur = self.sky_dome.time_of_day
+        for st in stops:
+            if st > cur + 0.04:
+                self.sky_dome.time_of_day = st
+                self.sky_dome.sync_lighting(self.renderer.light, self.renderer.fog)
+                return
+        self.sky_dome.time_of_day = stops[0]
+        self.sky_dome.sync_lighting(self.renderer.light, self.renderer.fog)
+
+    def _time_of_day_label(self) -> str:
+        t = self.sky_dome.time_of_day
+        if 0.0 <= t < 0.12:
+            return "Dawn"
+        if 0.12 <= t < 0.44:
+            return "Day"
+        if 0.44 <= t < 0.58:
+            return "Sunset"
+        return "Night"
+
     def render_menu_3d_preview(self, rect_tuple: tuple[int, int, int, int]) -> None:
-        """Render an interactive rotating 3D preview of the current Biome world inside menu HUD panels."""
+        """Render an interactive rotating 3D textured Minecraft diorama inside menu HUD panels."""
         r = pygame.Rect(rect_tuple).clip(self.screen.get_rect())
         if r.width < 32 or r.height < 32:
             return
         self.draw_hud_frame(r, accent_color=(56, 189, 248), bg_alpha=145, corner_size=12)
         inner = r.inflate(-10, -10).clip(self.screen.get_rect())
-        if inner.width < 20 or inner.height < 20 or self.world is None:
+        if inner.width < 20 or inner.height < 20 or self.preview_world is None:
             return
-        self.preview_orbit.orbit(delta_azimuth=0.45 * self.dt)
-        self._animate_crystals(self.dt)
+        self.preview_orbit.orbit(delta_azimuth=0.38 * self.dt)
+        self._animate_crystals(self.dt, target_list=self.preview_crystals)
         sub = self.screen.subsurface(inner)
-        self.renderer.draw_sky_gradient(
+        self.preview_renderer.render_scene(
             sub,
             self.preview_camera,
-            zenith_color=self._sky_preset.get("zenith", (38, 108, 205)),
-            horizon_color=self._sky_preset.get("horizon", (132, 196, 245)),
-            ground_color=self._sky_preset.get("ground", (34, 52, 74)),
+            scene=self.preview_scene,
+            voxel_world=self.preview_world,
+            sky_dome=self.sky_dome,
         )
-        self.renderer.render_scene(sub, self.preview_camera, scene=self.scene, voxel_world=self.world)
 
-    def _animate_crystals(self, dt: float) -> None:
+    def _animate_crystals(self, dt: float, target_list: list | None = None) -> None:
         self._elapsed += dt
-        for c in self.crystals:
+        items = target_list if target_list is not None else self.crystals
+        for c in items:
             if not c.collected:
                 c.mesh.transform.rotation_y += 1.8 * dt
-                c.y = c.base_y + math.sin(self._elapsed * 3.0 + c.phase) * 0.22
+                c.y = c.base_y + math.sin(self._elapsed * 3.0 + c.phase) * 0.20
                 c.mesh.transform.y = c.y
 
     def _check_crystal_pickups(self) -> None:
@@ -235,7 +349,7 @@ class PyForgeCraftGame(Interface):
             if c.collected:
                 continue
             d = math.sqrt((c.x - px) ** 2 + (c.y - py) ** 2 + (c.z - pz) ** 2)
-            if d < 1.35:
+            if d < 1.40:
                 c.collected = True
                 c.mesh.visible = False
                 self.score += 1
@@ -244,8 +358,8 @@ class PyForgeCraftGame(Interface):
                     self.config.config_game["high_score"] = self.score
                     self.config.save_config()
                 self.play_sfx(self.sound_crystal)
-                self._emit_3d_fx((c.x, c.y, c.z), (255, 199, 51), count=22, shockwave=True)
-                self.screen_shake.trigger(intensity=4.5, duration=0.14)
+                self._emit_3d_fx((c.x, c.y, c.z), (255, 210, 62), count=22, shockwave=True)
+                self.screen_shake.trigger(intensity=4.0, duration=0.14)
             else:
                 nearest_dist = d if nearest_dist is None else min(nearest_dist, d)
 
@@ -254,25 +368,79 @@ class PyForgeCraftGame(Interface):
                 self.ai_reward += (self._last_nearest_dist - nearest_dist) * 2.5
             self._last_nearest_dist = nearest_dist
 
-        # Respawn a fresh crystal wave in Player mode if all collected
+        # Spawn a fresh wave of crystals around the player's current location in infinite world when all collected
         if self.mode_game.get("Player") and self.crystals and all(c.collected for c in self.crystals):
-            for c in self.crystals:
-                c.collected = False
-                c.mesh.visible = True
+            self.scene.clear()
+            self.crystals = BiomeWorldBuilder.spawn_crystals_around(
+                self.world,
+                self.scene,
+                center_x=px,
+                center_z=pz,
+                count=self.crystals_per_world,
+                crystal_color=self._biome_preset.get("crystal_color", (255, 210, 62)),
+                water_level=int(self._biome_preset.get("water_level", 3)),
+                seed=self.world_seed + self.score * 17,
+            )
 
-    def step_simulation(self, dt: float, move_x: float = 0.0, move_z: float = 0.0, move_y: float = 0.0, fly_mode: bool = False) -> None:
+    def step_simulation(
+        self,
+        dt: float,
+        move_x: float = 0.0,
+        move_z: float = 0.0,
+        move_y: float = 0.0,
+        fly_mode: bool = False,
+        swim_up: bool = False,
+    ) -> None:
+        # Advance continuous sky day/night cycle & smoothly sync sunlight + atmospheric fog
+        self.sky_dome.update(dt)
+        self.sky_dome.sync_lighting(self.renderer.light, self.renderer.fog)
         self._animate_crystals(dt)
+
+        # Infinite chunk streaming around player's live world position (at most 1 chunk generated per frame for smooth FPS)
+        self.world.update_chunks_around(
+            self.body.aabb.x,
+            self.body.aabb.z,
+            load_radius=2,
+            unload_radius=4,
+            max_new_per_call=1,
+        )
+
+        in_liquid = self._is_point_in_liquid(self.body.aabb.x, self.body.aabb.min_y + 0.35, self.body.aabb.z)
+
         if fly_mode:
             self.body.aabb.x += move_x * dt
             self.body.aabb.y += move_y * dt
             self.body.aabb.z += move_z * dt
             self.body.vy = 0.0
             self.body.on_ground = False
+        elif in_liquid:
+            # Minecraft-style water swimming: gentle sinking + Space swims upward smoothly
+            orig_grav = self.body.gravity
+            self.body.gravity = -4.2
+            if swim_up:
+                self.body.vy = min(3.8, self.body.vy + 18.0 * dt)
+            else:
+                self.body.vy = max(-2.4, self.body.vy)
+            self.body.step(self.world, dt, move_x=move_x * 0.68, move_z=move_z * 0.68)
+            self.body.gravity = orig_grav
         else:
             self.body.step(self.world, dt, move_x=move_x, move_z=move_z)
 
-        self.camera.position = self.body.eye_position
-        self.current_hit = self.world.raycast(self.camera.position, self.camera.forward, max_distance=8.5)
+        # Update first-person walking view-bobbing & break/place swing timer
+        horiz_speed = math.hypot(move_x, move_z)
+        if horiz_speed > 0.25 and (self.body.on_ground or in_liquid) and not fly_mode:
+            self._walk_bob_phase = (self._walk_bob_phase + dt * 9.5) % math.tau
+            self._walk_bob_amp = min(1.0, self._walk_bob_amp + dt * 6.0)
+        else:
+            self._walk_bob_amp = max(0.0, self._walk_bob_amp - dt * 6.5)
+
+        if self._hand_swing_timer > 0.0:
+            self._hand_swing_timer = max(0.0, self._hand_swing_timer - dt)
+
+        eye_pos = self.body.eye_position
+        bob_y = math.sin(self._walk_bob_phase * 2.0) * 0.045 * self._walk_bob_amp
+        self.camera.position = (float(eye_pos[0]), float(eye_pos[1]) + bob_y, float(eye_pos[2]))
+        self.current_hit = self.world.raycast(self.camera.position, self.camera.forward, max_distance=8.0, skip_non_solid=True)
         self._check_crystal_pickups()
 
         # Check void fall
@@ -309,11 +477,15 @@ class PyForgeCraftGame(Interface):
                 elif self.main == -1 and self.mode_game.get("Player"):
                     if event.key == ck["key_fly"]:
                         self.fly_mode = not self.fly_mode
+                    elif event.key == K_t:
+                        self._cycle_time_of_day()
                     elif event.key == ck["key_jump"] and not self.fly_mode:
                         if self.body.jump():
                             self.play_sfx(self.sound_jump)
-                    elif event.key in (K_1, K_2, K_3, K_4, K_5, K_6):
-                        self.selected_slot = event.key - K_1
+                    elif event.key in _HOTBAR_KEYS:
+                        idx = _HOTBAR_KEYS.index(event.key)
+                        if idx < len(HOTBAR_BLOCKS):
+                            self.selected_slot = idx
             elif event.type == MOUSEWHEEL and self.main == -1 and self.mode_game.get("Player"):
                 self.selected_slot = (self.selected_slot - event.y) % len(HOTBAR_BLOCKS)
             elif event.type == MOUSEBUTTONDOWN and self.main == -1 and self.mode_game.get("Player"):
@@ -324,72 +496,143 @@ class PyForgeCraftGame(Interface):
                 elif event.button == 3:
                     self.place_targeted_block()
 
+    def _draw_first_person_held_block(self) -> None:
+        """Draw the classic Minecraft bottom-right first-person 3D held block with view-bobbing & swing punch."""
+        if not self.mode_game.get("Player"):
+            return
+        bdef = HOTBAR_BLOCKS[self.selected_slot % len(HOTBAR_BLOCKS)]
+        held_surf = MC_TEXTURES.render_isometric_icon(bdef.material, size=138)
+
+        # Walking view-bob offset
+        bob_x = math.cos(self._walk_bob_phase) * 14.0 * self._walk_bob_amp
+        bob_y = abs(math.sin(self._walk_bob_phase)) * 12.0 * self._walk_bob_amp
+
+        # Punch/place forward swing animation arc
+        swing_x = 0.0
+        swing_y = 0.0
+        angle = 0.0
+        if self._hand_swing_timer > 0.0:
+            p = 1.0 - (self._hand_swing_timer / 0.22)
+            arc = math.sin(p * math.pi)
+            swing_x = -arc * 48.0
+            swing_y = -arc * 32.0
+            angle = arc * 26.0
+
+        if abs(angle) > 1.0:
+            held_surf = pygame.transform.rotate(held_surf, angle)
+
+        bx = int(self.WIDTH - held_surf.get_width() + 18 + bob_x + swing_x)
+        by = int(self.HEIGHT - held_surf.get_height() + 22 + bob_y + swing_y)
+        self.screen.blit(held_surf, (bx, by))
+
+    def _draw_underwater_tint(self) -> None:
+        eye = self.camera.position
+        if not self._is_point_in_liquid(float(eye[0]), float(eye[1]), float(eye[2])):
+            return
+        if self._underwater_overlay is None or self._underwater_overlay.get_size() != (self.WIDTH, self.HEIGHT):
+            self._underwater_overlay = pygame.Surface((self.WIDTH, self.HEIGHT), pygame.SRCALPHA)
+        is_nether = bool(self._biome_preset.get("nether", False))
+        tint = (210, 68, 18, 105) if is_nether else (24, 78, 178, 92)
+        self._underwater_overlay.fill(tint)
+        self.screen.blit(self._underwater_overlay, (0, 0))
+
     def _draw_hotbar_and_hud(self) -> None:
-        # Crosshair in center
+        # 1. Crisp classic Minecraft center crosshair (+)
         cx, cy = self.WIDTH // 2, self.HEIGHT // 2
-        cross_col = self.GOLDEN if self.current_hit is not None else (230, 245, 255)
+        cross_col = (255, 232, 118) if self.current_hit is not None else (242, 248, 255)
+        pygame.draw.line(self.screen, (16, 18, 24), (cx - 10, cy), (cx + 10, cy), 4)
+        pygame.draw.line(self.screen, (16, 18, 24), (cx, cy - 10), (cx, cy + 10), 4)
         pygame.draw.line(self.screen, cross_col, (cx - 8, cy), (cx + 8, cy), 2)
         pygame.draw.line(self.screen, cross_col, (cx, cy - 8), (cx, cy + 8), 2)
 
-        # Top-left HUD telemetry badge
+        # 2. First-person held 3D textured block in bottom-right
+        self._draw_first_person_held_block()
+
+        # 3. Top-left compact F3-inspired Minecraft telemetry HUD
         mode_tag = (
             f"TRAINING AI | Gen {self.generation}"
             if self.mode_game.get("Training AI")
             else ("AI EXPLORER" if self.mode_game.get("AI") else ("CREATIVE FLY [F]" if self.fly_mode else "SURVIVAL [F]"))
         )
         px, py, pz = self.body.position
-        self.draw_hud_frame((10, 10, 395, 76), accent_color=(56, 189, 248), bg_alpha=145, corner_size=8)
+        live_biome = self._world_generator.get_biome_at(px, pz) if self._world_generator is not None else self._current_biome_name()
+        time_lbl = self._time_of_day_label()
+        chunk_count = len(self.world.chunks) if hasattr(self.world, "chunks") else 1
+
+        self.draw_hud_frame((10, 10, 428, 78), accent_color=(56, 189, 248), bg_alpha=145, corner_size=8)
         self.draw_styled_label(
             self.font_small,
-            f"{mode_tag}  |  FPS: {self.clock.get_fps():.0f}",
+            f"{mode_tag}  |  FPS: {self.clock.get_fps():.0f}  |  Sky: {time_lbl} [T]",
             (20, 16),
             color=self.SKYBLUE,
             glow_color=(56, 189, 248),
         )
         self.draw_styled_label(
             self.font_small,
-            f"Crystals: {self.score}  |  Pos: ({px:.1f}, {py:.1f}, {pz:.1f})  |  Faces: {self.renderer.last_rendered_faces}",
+            f"XYZ: ({px:.1f}, {py:.1f}, {pz:.1f})  |  Chunks: {chunk_count}  |  Crystals: {self.score}",
             (20, 40),
             color=self.GOLDEN,
             glow_color=(255, 199, 51),
         )
         self.draw_styled_label(
             self.font_small,
-            f"Biome: {self._current_biome_name()}  |  Blocks: {len(self.world.blocks)}",
+            f"Biome: {live_biome}  |  Faces: {self.renderer.last_rendered_faces}",
             (20, 62),
             color=self.WHITE,
             glow_color=(34, 197, 94),
         )
 
-        # Bottom 6-slot Minecraft Block Hotbar (in Player mode)
+        # 4. Classic 9-Slot Minecraft Isometric Textured Hotbar
         if self.mode_game.get("Player"):
-            slot_size = 54
-            gap = 8
-            total_w = len(HOTBAR_BLOCKS) * slot_size + (len(HOTBAR_BLOCKS) - 1) * gap + 20
+            num_slots = len(HOTBAR_BLOCKS)
+            slot_size = 48 if self.WIDTH >= 860 else 42
+            gap = 4
+            pad = 8
+            total_w = num_slots * slot_size + (num_slots - 1) * gap + pad * 2
             bar_x = (self.WIDTH - total_w) // 2
-            bar_y = self.HEIGHT - slot_size - 22
-            self.draw_hud_frame((bar_x, bar_y - 6, total_w, slot_size + 16), accent_color=(56, 189, 248), bg_alpha=155, corner_size=10)
+            bar_y = self.HEIGHT - slot_size - 16
 
+            # Classic stone/obsidian dark translucent Minecraft hotbar backing
+            bar_surf = pygame.Surface((total_w, slot_size + 12), pygame.SRCALPHA)
+            bar_surf.fill((22, 24, 30, 210))
+            pygame.draw.rect(bar_surf, (92, 96, 108, 235), bar_surf.get_rect(), 2, border_radius=4)
+            self.screen.blit(bar_surf, (bar_x, bar_y - 6))
+
+            icon_sz = slot_size - 10
             for idx, bdef in enumerate(HOTBAR_BLOCKS):
-                sx = bar_x + 10 + idx * (slot_size + gap)
-                sy = bar_y + 2
+                sx = bar_x + pad + idx * (slot_size + gap)
+                sy = bar_y
                 slot_rect = pygame.Rect(sx, sy, slot_size, slot_size)
                 is_sel = idx == self.selected_slot
-                border_col = self.GOLDEN if is_sel else (70, 96, 138)
-                pygame.draw.rect(self.screen, (14, 22, 42), slot_rect, border_radius=6)
-                inner_swatch = slot_rect.inflate(-16, -16)
-                pygame.draw.rect(self.screen, bdef.preview_color, inner_swatch, border_radius=4)
-                pygame.draw.rect(self.screen, border_col, slot_rect, 3 if is_sel else 1, border_radius=6)
-                num_s = self.font_small.render(str(idx + 1), True, self.GOLDEN if is_sel else self.WHITE)
-                self.screen.blit(num_s, (sx + 4, sy + 2))
 
-            sel_name = HOTBAR_BLOCKS[self.selected_slot].name
+                # Slot recessed inner tile
+                pygame.draw.rect(self.screen, (42, 46, 56) if not is_sel else (62, 68, 82), slot_rect, border_radius=3)
+                pygame.draw.rect(self.screen, (26, 28, 34), slot_rect.inflate(-4, -4), 1, border_radius=2)
+
+                # Authentic 3D isometric textured mini-cube icon!
+                icon = MC_TEXTURES.render_isometric_icon(bdef.material, size=icon_sz)
+                self.screen.blit(icon, (sx + (slot_size - icon_sz) // 2, sy + (slot_size - icon_sz) // 2 + 1))
+
+                # Slot border (bright Minecraft-style raised white/gold bezel on selected slot)
+                if is_sel:
+                    pygame.draw.rect(self.screen, (250, 248, 235), slot_rect.inflate(4, 4), 3, border_radius=4)
+                    pygame.draw.rect(self.screen, self.GOLDEN, slot_rect.inflate(6, 6), 1, border_radius=5)
+                else:
+                    pygame.draw.rect(self.screen, (88, 92, 104), slot_rect, 1, border_radius=3)
+
+                num_s = self.font_small.render(str(idx + 1), True, self.GOLDEN if is_sel else (210, 216, 226))
+                self.screen.blit(num_s, (sx + 3, sy + 1))
+
+            sel_name = HOTBAR_BLOCKS[self.selected_slot % num_slots].name
+            hint_txt = f"{sel_name}  |  L:Break  R:Place  [T] Sky  [F] Fly"
+            hint_w = self.font_small.size(hint_txt)[0]
+            hint_x = max(12, (self.WIDTH - hint_w) // 2)
             self.draw_styled_label(
                 self.font_small,
-                f"Selected: {sel_name}  |  L-Click: Break  |  R-Click: Place  |  ESC: Pause",
-                (bar_x, bar_y - 26),
+                hint_txt,
+                (hint_x, bar_y - 26),
                 color=self.WHITE,
-                glow_color=(56, 189, 248),
+                glow_color=(20, 24, 34),
             )
 
     def render_frame(self) -> None:
@@ -398,35 +641,29 @@ class PyForgeCraftGame(Interface):
         self.shockwaves.update(self.dt)
 
         if self.main == -1:
-            self.renderer.draw_sky_gradient(
-                self.screen,
-                self.camera,
-                zenith_color=self._sky_preset.get("zenith", (38, 108, 205)),
-                horizon_color=self._sky_preset.get("horizon", (132, 196, 245)),
-                ground_color=self._sky_preset.get("ground", (34, 52, 74)),
-            )
             self.renderer.render_scene(
                 self.screen,
                 self.camera,
                 scene=self.scene,
                 voxel_world=self.world,
                 highlight_hit=self.current_hit if self.mode_game.get("Player") else None,
+                sky_dome=self.sky_dome,
             )
+            self._draw_underwater_tint()
             self.particles.draw(self.screen, offset=(ox, oy))
             self.shockwaves.draw(self.screen, offset=(ox, oy))
             self._draw_hotbar_and_hud()
             self.draw_live_network_overlay()
         else:
             if self.main in (1, 3):
-                # Render paused/game-over 3D world in background behind translucent menu
-                self.renderer.draw_sky_gradient(
+                # Render paused/game-over 3D textured world behind translucent pause/gameover menu
+                self.renderer.render_scene(
                     self.screen,
                     self.camera,
-                    zenith_color=self._sky_preset.get("zenith", (38, 108, 205)),
-                    horizon_color=self._sky_preset.get("horizon", (132, 196, 245)),
-                    ground_color=self._sky_preset.get("ground", (34, 52, 74)),
+                    scene=self.scene,
+                    voxel_world=self.world,
+                    sky_dome=self.sky_dome,
                 )
-                self.renderer.render_scene(self.screen, self.camera, scene=self.scene, voxel_world=self.world)
             self.draw_menus()
 
         pygame.display.flip()
@@ -449,6 +686,7 @@ class PyForgeCraftGame(Interface):
             self.handle_events()
             if self.main == -1:
                 if self.mode_game.get("Player"):
+                    keys = pygame.key.get_pressed()
                     vx, vy, vz = self.controller.get_desired_velocity(
                         self.dt,
                         key_forward=ck["key_forward"],
@@ -457,7 +695,14 @@ class PyForgeCraftGame(Interface):
                         key_right=ck["key_right"],
                         key_up=ck["key_jump"],
                     )
-                    self.step_simulation(self.dt, move_x=vx, move_z=vz, move_y=vy, fly_mode=self.fly_mode)
+                    self.step_simulation(
+                        self.dt,
+                        move_x=vx,
+                        move_z=vz,
+                        move_y=vy,
+                        fly_mode=self.fly_mode,
+                        swim_up=bool(keys[ck["key_jump"]]),
+                    )
                 elif self.mode_game.get("Training AI") or self.mode_game.get("AI"):
                     active_model = self.models if self.mode_game.get("Training AI") else self.model_training
                     mx, mz = self.ai_handler.step_ai(active_model, self.dt)

@@ -3,111 +3,114 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
-from pyforge3d import DirectionalLight, Fog3D, Mesh3D, Primitives, Scene3D, VoxelMaterial, VoxelWorld
+import numpy as np
+from pyforge3d import (
+    ChunkedVoxelWorld,
+    DirectionalLight,
+    Fog3D,
+    FractalNoise2D,
+    Mesh3D,
+    Primitives,
+    Scene3D,
+    SkyDome3D,
+    VoxelMaterial,
+    hash_2d,
+)
+from .MinecraftTextures import MC_TEXTURES
 
 
 @dataclass(frozen=True)
 class BlockDef:
     name: str
-    material: VoxelMaterial | tuple[int, int, int]
+    material: VoxelMaterial
     preview_color: tuple[int, int, int]
 
 
+# Classic 9-slot Minecraft Hotbar
 HOTBAR_BLOCKS: list[BlockDef] = [
-    BlockDef(
-        name="Grass",
-        material=VoxelMaterial(top=(62, 198, 86), side=(134, 96, 62), bottom=(105, 74, 46)),
-        preview_color=(62, 198, 86),
-    ),
-    BlockDef(
-        name="Dirt",
-        material=VoxelMaterial(top=(138, 96, 58), side=(122, 84, 50), bottom=(96, 66, 40)),
-        preview_color=(138, 96, 58),
-    ),
-    BlockDef(
-        name="Stone",
-        material=VoxelMaterial(top=(148, 158, 174), side=(128, 138, 154), bottom=(102, 110, 126)),
-        preview_color=(148, 158, 174),
-    ),
-    BlockDef(
-        name="Oak Log",
-        material=VoxelMaterial(top=(192, 156, 108), side=(114, 74, 42), bottom=(192, 156, 108)),
-        preview_color=(114, 74, 42),
-    ),
-    BlockDef(
-        name="Leaves",
-        material=VoxelMaterial(top=(40, 168, 76), side=(30, 146, 64), bottom=(22, 118, 52)),
-        preview_color=(40, 168, 76),
-    ),
-    BlockDef(
-        name="Crystal",
-        material=VoxelMaterial(top=(56, 225, 255), side=(168, 85, 247), bottom=(45, 165, 235)),
-        preview_color=(56, 225, 255),
-    ),
+    BlockDef(name="Grass Block", material=MC_TEXTURES.GRASS, preview_color=MC_TEXTURES.GRASS.top),
+    BlockDef(name="Dirt", material=MC_TEXTURES.DIRT, preview_color=MC_TEXTURES.DIRT.top),
+    BlockDef(name="Cobblestone", material=MC_TEXTURES.COBBLESTONE, preview_color=MC_TEXTURES.COBBLESTONE.top),
+    BlockDef(name="Oak Planks", material=MC_TEXTURES.OAK_PLANKS, preview_color=MC_TEXTURES.OAK_PLANKS.top),
+    BlockDef(name="Oak Log", material=MC_TEXTURES.OAK_LOG, preview_color=MC_TEXTURES.OAK_LOG.side),
+    BlockDef(name="Sand", material=MC_TEXTURES.SAND, preview_color=MC_TEXTURES.SAND.top),
+    BlockDef(name="Glass", material=MC_TEXTURES.GLASS, preview_color=(175, 225, 248)),
+    BlockDef(name="Diamond Ore", material=MC_TEXTURES.DIAMOND_ORE, preview_color=(76, 224, 238)),
+    BlockDef(name="Glowstone", material=MC_TEXTURES.GLOWSTONE, preview_color=(245, 202, 86)),
 ]
 
 
+WORLD_PRESET_NAMES: list[str] = [
+    "Infinite Overworld",
+    "Archipelago Lakes",
+    "Volcanic Nether",
+]
+
+# Aliases for backward compatibility with older saved config.json files
+_PRESET_ALIASES: dict[str, str] = {
+    "Emerald Overworld": "Infinite Overworld",
+    "Cyber Neon": "Archipelago Lakes",
+    "Volcanic Nether": "Volcanic Nether",
+}
+
 BIOME_PRESETS: dict[str, dict] = {
-    "Emerald Overworld": {
-        "surface": VoxelMaterial(top=(62, 198, 86), side=(134, 96, 62), bottom=(105, 74, 46)),
-        "subsurface": VoxelMaterial(top=(138, 96, 58), side=(122, 84, 50), bottom=(96, 66, 40)),
-        "deep": VoxelMaterial(top=(140, 148, 164), side=(120, 128, 144), bottom=(98, 106, 120)),
-        "water": (42, 148, 224),
-        "trunk": VoxelMaterial(top=(192, 156, 108), side=(114, 74, 42), bottom=(192, 156, 108)),
-        "leaves": VoxelMaterial(top=(42, 175, 82), side=(32, 152, 68), bottom=(24, 122, 54)),
-        "crystal_color": (255, 199, 51),
-        "outline": (16, 28, 42),
+    "Infinite Overworld": {
+        "water_level": 3,
+        "crystal_color": (255, 210, 62),
+        "outline": (24, 34, 48),
+        "nether": False,
+        "archipelago": False,
     },
-    "Cyber Neon": {
-        "surface": VoxelMaterial(top=(56, 189, 248), side=(30, 48, 88), bottom=(18, 28, 56)),
-        "subsurface": VoxelMaterial(top=(44, 62, 110), side=(34, 48, 86), bottom=(22, 32, 62)),
-        "deep": VoxelMaterial(top=(26, 36, 66), side=(20, 28, 52), bottom=(14, 20, 38)),
-        "water": (168, 85, 247),
-        "trunk": VoxelMaterial(top=(125, 211, 252), side=(78, 54, 148), bottom=(125, 211, 252)),
-        "leaves": VoxelMaterial(top=(192, 110, 255), side=(145, 72, 232), bottom=(112, 48, 198)),
-        "crystal_color": (255, 199, 51),
-        "outline": (96, 215, 255),
+    "Archipelago Lakes": {
+        "water_level": 4,
+        "crystal_color": (56, 225, 255),
+        "outline": (20, 40, 58),
+        "nether": False,
+        "archipelago": True,
     },
     "Volcanic Nether": {
-        "surface": VoxelMaterial(top=(158, 52, 48), side=(108, 36, 38), bottom=(78, 26, 28)),
-        "subsurface": VoxelMaterial(top=(86, 46, 48), side=(68, 36, 40), bottom=(52, 28, 32)),
-        "deep": VoxelMaterial(top=(54, 42, 48), side=(42, 32, 38), bottom=(30, 24, 28)),
-        "water": (249, 115, 22),
-        "trunk": VoxelMaterial(top=(249, 165, 58), side=(84, 38, 32), bottom=(249, 165, 58)),
-        "leaves": VoxelMaterial(top=(255, 155, 45), side=(234, 88, 24), bottom=(190, 52, 18)),
+        "water_level": 3,
         "crystal_color": (56, 225, 255),
-        "outline": (42, 16, 18),
+        "outline": (42, 18, 18),
+        "nether": True,
+        "archipelago": False,
     },
 }
 
 
 LIGHTING_PRESETS: dict[str, dict] = {
     "Daylight": {
-        "zenith": (38, 108, 205),
-        "horizon": (132, 196, 245),
-        "ground": (34, 52, 74),
-        "fog_color": (122, 184, 235),
+        "time_of_day": 0.25,
+        "day_speed": 0.0022,
+        "zenith": (82, 148, 245),
+        "horizon": (174, 214, 255),
+        "ground": (76, 114, 152),
+        "fog_color": (174, 214, 255),
         "light_dir": (-0.45, -1.0, -0.35),
-        "ambient": 0.42,
-        "diffuse": 0.65,
-    },
-    "Sunset": {
-        "zenith": (42, 24, 78),
-        "horizon": (235, 118, 72),
-        "ground": (36, 20, 38),
-        "fog_color": (185, 96, 78),
-        "light_dir": (-0.75, -0.55, -0.45),
-        "ambient": 0.36,
+        "ambient": 0.46,
         "diffuse": 0.72,
     },
+    "Sunset": {
+        "time_of_day": 0.495,
+        "day_speed": 0.0018,
+        "zenith": (46, 36, 92),
+        "horizon": (242, 128, 76),
+        "ground": (42, 26, 44),
+        "fog_color": (230, 124, 78),
+        "light_dir": (-0.82, -0.45, -0.35),
+        "ambient": 0.36,
+        "diffuse": 0.68,
+    },
     "Midnight": {
-        "zenith": (6, 10, 26),
-        "horizon": (24, 42, 82),
+        "time_of_day": 0.76,
+        "day_speed": 0.0022,
+        "zenith": (8, 13, 32),
+        "horizon": (18, 28, 56),
         "ground": (8, 12, 22),
-        "fog_color": (18, 30, 58),
-        "light_dir": (-0.3, -1.0, -0.25),
-        "ambient": 0.28,
-        "diffuse": 0.52,
+        "fog_color": (18, 28, 56),
+        "light_dir": (-0.30, -1.0, -0.25),
+        "ambient": 0.25,
+        "diffuse": 0.34,
     },
 }
 
@@ -123,12 +126,199 @@ class EnergyCrystal:
     phase: float = 0.0
 
 
+class InfiniteBiomeGenerator:
+    """
+    Deterministic multi-biome Minecraft-style procedural chunk generator using PyForge3D's FractalNoise2D.
+    Generates Plains, Oak Forests, Deserts (with Cacti), Snowy Peaks (with Spruce pines), Lakes/Rivers,
+    underground Stone + Coal/Iron/Diamond Ore veins, and Bedrock — or Volcanic Nether landscapes.
+    """
+
+    def __init__(self, world_type: str = "Infinite Overworld", seed: int = 42) -> None:
+        self.world_type = _PRESET_ALIASES.get(world_type, world_type)
+        if self.world_type not in BIOME_PRESETS:
+            self.world_type = "Infinite Overworld"
+        self.preset = BIOME_PRESETS[self.world_type]
+        self.seed = int(seed)
+        self.water_level = int(self.preset["water_level"])
+
+        self.height_noise = FractalNoise2D(seed=self.seed, octaves=4, persistence=0.5, lacunarity=2.0, scale=28.0)
+        self.detail_noise = FractalNoise2D(seed=self.seed + 57, octaves=2, persistence=0.5, lacunarity=2.1, scale=11.0)
+        self.temp_noise = FractalNoise2D(seed=self.seed + 131, octaves=2, persistence=0.5, lacunarity=2.0, scale=48.0)
+        self.moist_noise = FractalNoise2D(seed=self.seed + 263, octaves=2, persistence=0.5, lacunarity=2.0, scale=40.0)
+
+    def get_biome_at(self, x: float, z: float) -> str:
+        """Query the procedural biome name at any infinite world `(x, z)` coordinate."""
+        if self.preset["nether"]:
+            return "Volcanic Nether"
+        h_n = float(self.height_noise.sample(x, z, normalized=True))
+        temp = float(self.temp_noise.sample(x, z, normalized=True))
+        moist = float(self.moist_noise.sample(x, z, normalized=True))
+        if self.preset["archipelago"]:
+            return "Tropical Island" if h_n >= 0.44 else "Lagoon"
+        if h_n < 0.34:
+            return "Lake / Shoreline"
+        if temp < 0.34:
+            return "Snowy Peaks"
+        if temp > 0.66:
+            return "Desert"
+        return "Oak Forest" if moist > 0.50 else "Plains"
+
+    def _place_oak_tree(self, world: ChunkedVoxelWorld, tx: int, base_y: int, tz: int, height: int = 4) -> None:
+        for dy in range(height):
+            world.set_block_raw(tx, base_y + dy, tz, MC_TEXTURES.OAK_LOG)
+        canopy_y = base_y + height - 1
+        for dy in range(3):
+            rad = 2 if dy < 2 else 1
+            for dx in range(-rad, rad + 1):
+                for dz in range(-rad, rad + 1):
+                    if dy < 2 and abs(dx) == 2 and abs(dz) == 2:
+                        continue
+                    if dy == 2 and abs(dx) == 1 and abs(dz) == 1:
+                        continue
+                    if dx == 0 and dz == 0 and dy == 0:
+                        continue
+                    pos = (tx + dx, canopy_y + dy, tz + dz)
+                    if not world.has_block(*pos):
+                        world.set_block_raw(pos[0], pos[1], pos[2], MC_TEXTURES.OAK_LEAVES)
+
+    def _place_spruce_tree(self, world: ChunkedVoxelWorld, tx: int, base_y: int, tz: int, height: int = 5) -> None:
+        for dy in range(height):
+            world.set_block_raw(tx, base_y + dy, tz, MC_TEXTURES.SPRUCE_LOG)
+        for layer, rad in ((2, 2), (3, 1), (4, 1), (5, 0)):
+            ly = base_y + layer
+            for dx in range(-rad, rad + 1):
+                for dz in range(-rad, rad + 1):
+                    if rad == 2 and abs(dx) == 2 and abs(dz) == 2:
+                        continue
+                    if dx == 0 and dz == 0 and layer < height:
+                        continue
+                    pos = (tx + dx, ly, tz + dz)
+                    if not world.has_block(*pos):
+                        world.set_block_raw(pos[0], pos[1], pos[2], MC_TEXTURES.SPRUCE_LEAVES)
+
+    def _pick_stone_or_ore(self, wx: int, wy: int, wz: int) -> VoxelMaterial:
+        ore_roll = float(hash_2d(wx * 31 + wy * 17, wz * 29 - wy * 13, seed=self.seed + 909))
+        if wy <= 2 and ore_roll < 0.045:
+            return MC_TEXTURES.DIAMOND_ORE
+        if wy <= 4 and ore_roll < 0.11:
+            return MC_TEXTURES.IRON_ORE
+        if ore_roll < 0.18:
+            return MC_TEXTURES.COAL_ORE
+        return MC_TEXTURES.STONE
+
+    def generate_chunk(self, cx: int, cz: int, cs: int, world: ChunkedVoxelWorld) -> None:
+        x0, z0 = cx * cs, cz * cs
+        xs = np.arange(x0, x0 + cs, dtype=np.float32)
+        zs = np.arange(z0, z0 + cs, dtype=np.float32)
+        gx, gz = np.meshgrid(xs, zs, indexing="ij")
+
+        h_base = self.height_noise.sample(gx, gz, normalized=True)
+        h_det = self.detail_noise.sample(gx, gz, normalized=True)
+        temp_map = self.temp_noise.sample(gx, gz, normalized=True)
+        moist_map = self.moist_noise.sample(gx, gz, normalized=True)
+
+        is_nether = bool(self.preset["nether"])
+        is_archi = bool(self.preset["archipelago"])
+        wl = self.water_level
+
+        for ix in range(cs):
+            wx = x0 + ix
+            for iz in range(cs):
+                wz = z0 + iz
+                hn = float(h_base[ix, iz])
+                hd = float(h_det[ix, iz])
+                temp = float(temp_map[ix, iz])
+                moist = float(moist_map[ix, iz])
+
+                world.set_block_raw(wx, 0, wz, MC_TEXTURES.BEDROCK)
+
+                if is_nether:
+                    h = max(1, min(9, int(round(1.4 + hn * 6.8 + (hd - 0.5) * 1.8))))
+                    for y in range(1, h + 1):
+                        if y == h and float(hash_2d(wx, wz, self.seed + 55)) < 0.025 and h >= 5:
+                            world.set_block_raw(wx, y, wz, MC_TEXTURES.GLOWSTONE)
+                        else:
+                            world.set_block_raw(wx, y, wz, MC_TEXTURES.NETHERRACK)
+                    if h < wl:
+                        for y in range(h + 1, wl + 1):
+                            world.set_block_raw(wx, y, wz, MC_TEXTURES.LAVA)
+                    # Occasional glowstone stalagmites
+                    if h >= 5 and (wx % 5 == 2 and wz % 5 == 2) and float(hash_2d(wx, wz, self.seed + 77)) < 0.25:
+                        world.set_block_raw(wx, h + 1, wz, MC_TEXTURES.NETHERRACK)
+                        world.set_block_raw(wx, h + 2, wz, MC_TEXTURES.GLOWSTONE)
+                    continue
+
+                if is_archi:
+                    h = max(1, min(8, int(round(1.0 + hn * 6.8 + (hd - 0.5) * 1.4))))
+                    is_snow = False
+                    is_desert = h == wl
+                else:
+                    is_snow = temp < 0.34
+                    is_desert = temp > 0.66
+                    mountain_boost = max(0.0, (0.34 - temp) * 9.5) if is_snow else 0.0
+                    h = max(1, min(11, int(round(1.6 + hn * 6.4 + (hd - 0.5) * 1.4 + mountain_boost))))
+
+                for y in range(1, h + 1):
+                    if y == h:
+                        if h <= wl:
+                            world.set_block_raw(wx, y, wz, MC_TEXTURES.SAND if (h == wl or is_desert) else MC_TEXTURES.DIRT)
+                        elif is_desert:
+                            world.set_block_raw(wx, y, wz, MC_TEXTURES.SAND)
+                        elif is_snow:
+                            world.set_block_raw(wx, y, wz, MC_TEXTURES.SNOW_GRASS)
+                        else:
+                            world.set_block_raw(wx, y, wz, MC_TEXTURES.GRASS)
+                    elif y >= h - 2:
+                        if is_desert:
+                            world.set_block_raw(wx, y, wz, MC_TEXTURES.SAND if y == h - 1 else MC_TEXTURES.SANDSTONE)
+                        else:
+                            world.set_block_raw(wx, y, wz, MC_TEXTURES.DIRT)
+                    else:
+                        world.set_block_raw(wx, y, wz, self._pick_stone_or_ore(wx, y, wz))
+
+                # Fill lakes & rivers with translucent non-solid water
+                if h < wl:
+                    for y in range(h + 1, wl + 1):
+                        world.set_block_raw(wx, y, wz, MC_TEXTURES.WATER)
+                    continue
+
+                # Surface features (Trees & Cacti) placed deterministically on well-spaced grid cells
+                if h > wl and (wx % 4 == 1 and wz % 4 == 1):
+                    # Keep a sunlit spawn glade (-1..9, -1..9) clear so player opens with a scenic panoramic vista
+                    if -1 <= wx <= 9 and -1 <= wz <= 9:
+                        continue
+                    feat_roll = float(hash_2d(wx, wz, self.seed + 313))
+                    if is_desert:
+                        if feat_roll < 0.24:
+                            c_h = 2 + int(hash_2d(wx, wz, self.seed + 314) * 2.0)
+                            for dy in range(1, c_h + 1):
+                                world.set_block_raw(wx, h + dy, wz, MC_TEXTURES.CACTUS)
+                    elif is_snow:
+                        if feat_roll < 0.28:
+                            self._place_spruce_tree(world, wx, h + 1, wz, height=5)
+                    else:
+                        tree_chance = 0.48 if (moist > 0.50 or is_archi) else 0.18
+                        if feat_roll < tree_chance:
+                            t_h = 3 + int(hash_2d(wx, wz, self.seed + 315) * 2.0)
+                            self._place_oak_tree(world, wx, h + 1, wz, height=t_h)
+
+
 class BiomeWorldBuilder:
-    """Procedural Minecraft-style 3D voxel terrain, tree, water, and collectible crystal generator."""
+    """Factory creating infinite procedural ChunkedVoxelWorlds, SkyDome3Ds, and 3D Energy Crystals."""
 
     @staticmethod
-    def build_lighting_and_fog(lighting_name: str, render_distance: float = 34.0) -> tuple[DirectionalLight, Fog3D, dict]:
+    def build_lighting_and_fog(
+        lighting_name: str,
+        render_distance: float = 28.0,
+    ) -> tuple[DirectionalLight, Fog3D, dict, SkyDome3D]:
         preset = LIGHTING_PRESETS.get(lighting_name, LIGHTING_PRESETS["Daylight"])
+        sky_dome = SkyDome3D(
+            time_of_day=float(preset["time_of_day"]),
+            day_speed=float(preset.get("day_speed", 0.002)),
+            cloud_height=20.0,
+            cloud_count=16,
+            seed=11,
+        )
         light = DirectionalLight(
             direction=preset["light_dir"],
             ambient=preset["ambient"],
@@ -136,100 +326,125 @@ class BiomeWorldBuilder:
         )
         fog = Fog3D(
             color=preset["fog_color"],
-            near=max(8.0, float(render_distance) * 0.45),
-            far=max(16.0, float(render_distance)),
+            near=max(10.0, float(render_distance) * 0.52),
+            far=max(18.0, float(render_distance)),
             enabled=True,
         )
-        return light, fog, preset
+        sky_dome.sync_lighting(light, fog)
+        return light, fog, preset, sky_dome
+
+    @staticmethod
+    def spawn_crystals_around(
+        world: ChunkedVoxelWorld,
+        scene: Scene3D,
+        center_x: float,
+        center_z: float,
+        count: int,
+        crystal_color: tuple[int, int, int],
+        water_level: int = 3,
+        seed: int = 42,
+    ) -> list[EnergyCrystal]:
+        """Spawn floating golden 3D pyramid Energy Crystals on dry accessible columns around `(center_x, center_z)`."""
+        rng = random.Random(seed)
+        crystals: list[EnergyCrystal] = []
+        candidates: list[tuple[int, int, int]] = []
+
+        cx_i, cz_i = int(round(center_x)), int(round(center_z))
+        for dx in range(-12, 13):
+            for dz in range(-12, 13):
+                dist = math.hypot(dx, dz)
+                if dist < 2.5 or dist > 13.0:
+                    continue
+                wx, wz = cx_i + dx, cz_i + dz
+                top_y = world.get_highest_solid_y(wx, wz)
+                if top_y is not None and top_y >= water_level:
+                    # Avoid placing crystals inside tree canopies
+                    top_mat = world.get_block(wx, top_y, wz)
+                    if top_mat not in (MC_TEXTURES.OAK_LEAVES, MC_TEXTURES.SPRUCE_LEAVES, MC_TEXTURES.CACTUS):
+                        candidates.append((wx, top_y, wz))
+
+        rng.shuffle(candidates)
+        chosen: list[tuple[int, int]] = []
+        for wx, top_y, wz in candidates:
+            if len(crystals) >= count:
+                break
+            if all(math.hypot(wx - px, wz - pz) >= 3.2 for px, pz in chosen):
+                world_x = wx + 0.5
+                world_y = top_y + 1.75
+                world_z = wz + 0.5
+                mesh = Primitives.pyramid(
+                    base_size=0.52,
+                    height=0.82,
+                    color=crystal_color,
+                    position=(world_x, world_y, world_z),
+                    outline_color=(255, 255, 255),
+                )
+                scene.add_mesh(mesh)
+                crystals.append(
+                    EnergyCrystal(
+                        x=world_x,
+                        y=world_y,
+                        z=world_z,
+                        base_y=world_y,
+                        mesh=mesh,
+                        phase=rng.uniform(0.0, math.tau),
+                    )
+                )
+                chosen.append((wx, wz))
+        return crystals
+
+    @staticmethod
+    def find_dry_spawn_xz(world: ChunkedVoxelWorld, water_level: int = 3) -> tuple[int, int, int]:
+        """Find a safe dry starting block `(x, top_y, z)` close to `(4, 4)`."""
+        for radius in range(0, 12):
+            for dx in range(-radius, radius + 1):
+                for dz in range(-radius, radius + 1):
+                    wx, wz = 4 + dx, 4 + dz
+                    top_y = world.get_highest_solid_y(wx, wz)
+                    if top_y is not None and top_y >= water_level:
+                        top_mat = world.get_block(wx, top_y, wz)
+                        if top_mat not in (MC_TEXTURES.OAK_LEAVES, MC_TEXTURES.SPRUCE_LEAVES, MC_TEXTURES.CACTUS):
+                            return (wx, top_y, wz)
+        fallback_y = world.get_highest_solid_y(4, 4)
+        return (4, fallback_y if fallback_y is not None else 4, 4)
 
     @staticmethod
     def generate_world(
         size: int = 12,
-        biome_name: str = "Emerald Overworld",
+        biome_name: str = "Infinite Overworld",
         crystals_count: int = 8,
         seed: int = 42,
-    ) -> tuple[VoxelWorld, Scene3D, list[EnergyCrystal], dict]:
-        preset = BIOME_PRESETS.get(biome_name, BIOME_PRESETS["Emerald Overworld"])
-        rng = random.Random(seed)
-        world = VoxelWorld()
+        load_radius: int = 2,
+    ) -> tuple[ChunkedVoxelWorld, Scene3D, list[EnergyCrystal], dict, InfiniteBiomeGenerator]:
+        canonical_name = _PRESET_ALIASES.get(biome_name, biome_name)
+        gen = InfiniteBiomeGenerator(world_type=canonical_name, seed=seed)
+        world = ChunkedVoxelWorld(chunk_size=8, generator_fn=gen.generate_chunk)
+        # Generate initial neighborhood around spawn (4, 4)
+        world.update_chunks_around(4.0, 4.0, load_radius=load_radius, unload_radius=load_radius + 2, max_new_per_call=32)
+
         scene = Scene3D()
+        crystals = BiomeWorldBuilder.spawn_crystals_around(
+            world,
+            scene,
+            center_x=4.0,
+            center_z=4.0,
+            count=crystals_count,
+            crystal_color=gen.preset["crystal_color"],
+            water_level=gen.water_level,
+            seed=seed,
+        )
+        return world, scene, crystals, gen.preset, gen
 
-        heights: dict[tuple[int, int], int] = {}
-        for x in range(size):
-            for z in range(size):
-                wave = (
-                    math.sin((x + seed * 0.3) * 0.48) * 1.15
-                    + math.cos((z - seed * 0.2) * 0.52) * 1.05
-                    + math.sin((x + z) * 0.35) * 0.65
-                )
-                h = max(0, min(4, int(round((wave + 2.8) * 0.62))))
-                heights[(x, z)] = h
-
-                # Bedrock / deep foundation + hills
-                if h == 0:
-                    world.set_block(x, 0, z, preset["water"])
-                else:
-                    for y in range(h + 1):
-                        if y == h:
-                            world.set_block(x, y, z, preset["surface"])
-                        elif y >= h - 1:
-                            world.set_block(x, y, z, preset["subsurface"])
-                        else:
-                            world.set_block(x, y, z, preset["deep"])
-
-        # Place 2-4 Minecraft voxel trees on elevated land away from spawn center
-        tree_candidates = [
-            (x, z)
-            for (x, z), h in heights.items()
-            if h >= 1 and 2 <= x <= size - 3 and 2 <= z <= size - 3 and math.hypot(x - size * 0.5, z - size * 0.5) > 2.2
-        ]
-        rng.shuffle(tree_candidates)
-        placed_trees: list[tuple[int, int]] = []
-        for tx, tz in tree_candidates:
-            if len(placed_trees) >= max(2, size // 4):
-                break
-            if all(math.hypot(tx - px, tz - pz) >= 4.2 for px, pz in placed_trees):
-                base_y = heights[(tx, tz)] + 1
-                world.place_tree(
-                    tx,
-                    base_y,
-                    tz,
-                    trunk_color=preset["trunk"],
-                    leaf_color=preset["leaves"],
-                    height=rng.choice((3, 4)),
-                )
-                placed_trees.append((tx, tz))
-
-        # Spawn floating 3D collectible crystals on accessible columns
-        crystals: list[EnergyCrystal] = []
-        crystal_candidates = [
-            (x, z)
-            for (x, z), h in heights.items()
-            if h >= 1 and (x, z) not in placed_trees and 1 <= x <= size - 2 and 1 <= z <= size - 2
-        ]
-        rng.shuffle(crystal_candidates)
-        for cx, cz in crystal_candidates[:crystals_count]:
-            top_y = heights[(cx, cz)]
-            world_x = cx + 0.5
-            world_y = top_y + 1.75
-            world_z = cz + 0.5
-            mesh = Primitives.pyramid(
-                base_size=0.55,
-                height=0.85,
-                color=preset["crystal_color"],
-                position=(world_x, world_y, world_z),
-                outline_color=(255, 255, 255),
-            )
-            scene.add_mesh(mesh)
-            crystals.append(
-                EnergyCrystal(
-                    x=world_x,
-                    y=world_y,
-                    z=world_z,
-                    base_y=world_y,
-                    mesh=mesh,
-                    phase=rng.uniform(0.0, math.tau),
-                )
-            )
-
-        return world, scene, crystals, preset
+    @staticmethod
+    def build_preview_world(
+        biome_name: str = "Infinite Overworld",
+        seed: int = 42,
+    ) -> tuple[ChunkedVoxelWorld, Scene3D, list[EnergyCrystal]]:
+        """Compact 1-chunk-radius diorama for blazing-fast live 3D rotating menu previews."""
+        world, scene, crystals, _, _ = BiomeWorldBuilder.generate_world(
+            biome_name=biome_name,
+            crystals_count=4,
+            seed=seed,
+            load_radius=1,
+        )
+        return world, scene, crystals

@@ -49,10 +49,10 @@ class AIHandler:
         lx, lz = math.floor(px - float(right[0]) * 0.9), math.floor(pz - float(right[2]) * 0.9)
         rx, rz = math.floor(px + float(right[0]) * 0.9), math.floor(pz + float(right[2]) * 0.9)
 
-        front_blocked = 1.0 if world.has_block(fx, foot_y, fz) else 0.0
-        front_head_blocked = 1.0 if world.has_block(fx, head_y, fz) else 0.0
-        left_blocked = 1.0 if world.has_block(lx, foot_y, lz) else 0.0
-        right_blocked = 1.0 if world.has_block(rx, foot_y, rz) else 0.0
+        front_blocked = 1.0 if world.is_solid(fx, foot_y, fz) else 0.0
+        front_head_blocked = 1.0 if world.is_solid(fx, head_y, fz) else 0.0
+        left_blocked = 1.0 if world.is_solid(lx, foot_y, lz) else 0.0
+        right_blocked = 1.0 if world.is_solid(rx, foot_y, rz) else 0.0
         front_void = 1.0 if world.get_highest_solid_y(fx, fz) is None else 0.0
 
         return np.array(

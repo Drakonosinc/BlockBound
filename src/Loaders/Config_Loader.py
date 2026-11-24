@@ -13,6 +13,20 @@ class Config:
         self.config_AI: dict = {}
         self.config_game: dict = {}
 
+    def _normalize_visuals_config(self):
+        if not isinstance(self.config_visuals, dict):
+            self.config(visuals=True)
+            return
+        self.config_visuals["biomes"] = ["Infinite Overworld", "Archipelago Lakes", "Volcanic Nether"]
+        self.config_visuals["biome_value"] = int(self.config_visuals.get("biome_value", 0)) % 3
+        self.config_visuals["lighting_modes"] = ["Daylight", "Sunset", "Midnight"]
+        self.config_visuals["lighting_value"] = int(self.config_visuals.get("lighting_value", 0)) % 3
+        self.config_visuals.setdefault("render_distance", 26.0)
+        self.config_visuals.setdefault("show_outlines", False)
+        self.config_visuals.setdefault("textured_mode", True)
+        self.config_visuals["quality_modes"] = ["Fast", "Balanced", "Crisp"]
+        self.config_visuals["quality_value"] = int(self.config_visuals.get("quality_value", 1)) % 3
+
     def _normalize_ai_config(self):
         if not isinstance(self.config_AI, dict):
             self.config(AI=True)
@@ -41,6 +55,7 @@ class Config:
             with open(os.path.join(self.config_path, "config.json"), "r", encoding="utf-8") as file:
                 data = json.load(file)
             self.config_visuals = data["config_visuals"]
+            self._normalize_visuals_config()
             self.config_keys = data["config_keys"]
             self.config_sounds = data["config_sounds"]
             self.config_AI = data["config_AI"]
@@ -53,12 +68,15 @@ class Config:
     def config(self, visuals=False, keys=False, sounds=False, AI=False, game=False, alls=False):
         if visuals or alls:
             self.config_visuals = {
-                "biomes": ["Emerald Overworld", "Cyber Neon", "Volcanic Nether"],
+                "biomes": ["Infinite Overworld", "Archipelago Lakes", "Volcanic Nether"],
                 "biome_value": 0,
                 "lighting_modes": ["Daylight", "Sunset", "Midnight"],
                 "lighting_value": 0,
-                "render_distance": 34.0,
-                "show_outlines": True,
+                "render_distance": 26.0,
+                "show_outlines": False,
+                "textured_mode": True,
+                "quality_modes": ["Fast", "Balanced", "Crisp"],
+                "quality_value": 1,
             }
         if keys or alls:
             self.config_keys = {
@@ -93,7 +111,7 @@ class Config:
         if game or alls:
             self.config_game = {
                 "high_score": 0,
-                "world_size": 12,
+                "world_size": 16,
                 "crystals_per_world": 8,
             }
 
