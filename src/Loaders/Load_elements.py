@@ -62,8 +62,16 @@ class LoadElements:
             pass
         self.WIDTH = int(width)
         self.HEIGHT = int(height)
+        self.window_width = self.WIDTH
+        self.window_height = self.HEIGHT
+        info = pygame.display.Info()
+        self.monitor_width = int(info.current_w) if info.current_w > 0 else self.WIDTH
+        self.monitor_height = int(info.current_h) if info.current_h > 0 else self.HEIGHT
         self.fullscreen: bool = False
-        self.screen = self._init_display_surface(fullscreen=False)
+
+        # Logical 960x540 canvas + OS resizable display surface (Space Pong style -> 100% edge-to-edge fill, zero black bars!)
+        self.display_screen = pygame.display.set_mode((self.window_width, self.window_height), pygame.RESIZABLE)
+        self.screen = pygame.Surface((self.WIDTH, self.HEIGHT), depth=32).convert(self.display_screen)
         pygame.display.set_caption("PyForgeCraft 3D — Voxel Sandbox & AI [F11 Fullscreen]")
         self.config = Config()
         self.config.load_config()
@@ -72,25 +80,57 @@ class LoadElements:
         self.load_sounds()
         self.load_AI()
 
-    def _init_display_surface(self, fullscreen: bool = False) -> pygame.Surface:
-        """
-        Create a hardware-scaled logical display surface that enables the OS Maximize button,
-        arbitrary window resizing, aspect-ratio preservation, and exact logical mouse mapping
-        (matching Space Pong's virtual-canvas approach via SDL2's zero-CPU SCALED pipeline).
-        """
-        base_flags = (pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE) | pygame.SCALED
-        try:
-            return pygame.display.set_mode((self.WIDTH, self.HEIGHT), base_flags)
-        except pygame.error:
-            fallback_flags = pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE
-            return pygame.display.set_mode((self.WIDTH, self.HEIGHT), fallback_flags)
+    def sync_display_surface(self) -> None:
+        """Refresh reference to the OS display surface after VIDEORESIZE / maximize without resetting OS state."""
+        surf = pygame.display.get_surface()
+        if surf is not None:
+            self.display_screen = surf
+            if not self.fullscreen:
+                w, h = surf.get_size()
+                if w >= 320 and h >= 180:
+                    self.window_width, self.window_height = w, h
+
+    def map_mouse_pos(self, pos: tuple[int, int]) -> tuple[int, int]:
+        """Map physical OS window mouse coordinates into logical (WIDTH, HEIGHT) canvas coordinates."""
+        disp = pygame.display.get_surface() or self.display_screen
+        win_w, win_h = disp.get_size()
+        if win_w <= 0 or win_h <= 0:
+            return (int(pos[0]), int(pos[1]))
+        return (int(pos[0] * self.WIDTH / win_w), int(pos[1] * self.HEIGHT / win_h))
+
+    def get_mouse_pos(self) -> tuple[int, int]:
+        """PyForgeUI `window.get_mouse_pos()` hook returning logical canvas cursor coordinates."""
+        return self.map_mouse_pos(pygame.mouse.get_pos())
+
+    def present_frame(self) -> None:
+        """Scale the logical canvas edge-to-edge onto the OS display window (zero black bars) and flip."""
+        disp = pygame.display.get_surface() or self.display_screen
+        self.display_screen = disp
+        win_w, win_h = disp.get_size()
+        if (win_w, win_h) == (self.WIDTH, self.HEIGHT):
+            disp.blit(self.screen, (0, 0))
+        elif win_w > 0 and win_h > 0:
+            try:
+                pygame.transform.scale(self.screen, (win_w, win_h), disp)
+            except ValueError:
+                disp.blit(pygame.transform.scale(self.screen, (win_w, win_h)), (0, 0))
+        pygame.display.flip()
 
     def toggle_fullscreen(self) -> bool:
-        """Toggle between Fullscreen (SCALED) and Resizable/Maximizable Windowed mode."""
+        """Toggle between true Fullscreen and Resizable/Maximizable Windowed mode (zero black bars)."""
         self.fullscreen = not self.fullscreen
         was_grabbed = pygame.event.get_grab()
         was_visible = pygame.mouse.get_visible()
-        self.screen = self._init_display_surface(fullscreen=self.fullscreen)
+        if self.fullscreen:
+            self.display_screen = pygame.display.set_mode(
+                (self.monitor_width, self.monitor_height),
+                pygame.FULLSCREEN,
+            )
+        else:
+            self.display_screen = pygame.display.set_mode(
+                (self.window_width, self.window_height),
+                pygame.RESIZABLE,
+            )
         pygame.display.set_caption("PyForgeCraft 3D — Voxel Sandbox & AI [F11 Fullscreen]")
         pygame.event.set_grab(was_grabbed)
         pygame.mouse.set_visible(was_visible)

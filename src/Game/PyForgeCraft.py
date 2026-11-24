@@ -27,6 +27,7 @@ from pygame.locals import (
     MOUSEBUTTONUP,
     MOUSEWHEEL,
     QUIT,
+    VIDEORESIZE,
 )
 from pyforge3d import (
     HAS_NATIVE_RASTERIZER,
@@ -732,6 +733,9 @@ class PyForgeCraftGame(Interface):
             if event.type == QUIT:
                 self.close_game()
                 return
+            if event.type == VIDEORESIZE or event.type == getattr(pygame, "WINDOWSIZECHANGED", -1):
+                self.sync_display_surface()
+                continue
             if self.main == 6:
                 self.keys_menu.event_keys(event)
 
@@ -783,7 +787,7 @@ class PyForgeCraftGame(Interface):
             elif event.type == MOUSEBUTTONDOWN and self.main == -1 and self.mode_game.get("Player"):
                 if self.inventory_open:
                     if event.button == 1:
-                        self._handle_inventory_click(event.pos)
+                        self._handle_inventory_click(self.map_mouse_pos(event.pos))
                 elif not self.controller.mouse_captured:
                     self.controller.set_mouse_capture(True)
                 elif event.button == 1:
@@ -880,7 +884,7 @@ class PyForgeCraftGame(Interface):
         close_hint = self.font_small.render("[E] / [ESC] Close  |  Click two slots to swap  |  Click recipe to craft", True, (185, 205, 225))
         self.screen.blit(close_hint, (mx + 20, my + 44))
 
-        mouse_pos = pygame.mouse.get_pos()
+        mouse_pos = self.get_mouse_pos()
         hover_label = ""
 
         # Left pane: Backpack (slots 9..26) + Hotbar (slots 0..8)
@@ -1182,7 +1186,7 @@ class PyForgeCraftGame(Interface):
                 )
             self.draw_menus()
 
-        pygame.display.flip()
+        self.present_frame()
         self.dt = max(1e-3, min(0.05, self.clock.tick(self.FPS) / 1000.0))
 
     def run_menu_loop(self) -> None:

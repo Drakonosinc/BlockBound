@@ -41,6 +41,7 @@ class Interface(LoadElements, BaseMenu):
     def setup_all_buttons(self):
         self.button_factory = ElementsFactory({
             "screen": self.screen,
+            "window": self,
             "font": self.font_button,
             "color": self.WHITE,
             "hover_color": self.GOLDEN,

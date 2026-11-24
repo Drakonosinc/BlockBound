@@ -290,12 +290,30 @@ class TestPyForgeCraft3D(unittest.TestCase):
             self.assertAlmostEqual(self.game.body.aabb.x, 11.5, places=2)
 
     def test_11_resizable_maximize_window_and_fullscreen_toggle(self) -> None:
-        # Window starts resizable (OS Maximize button enabled!) with logical 960x540 dimensions
+        # Window starts resizable (OS Maximize button enabled!) with logical 960x540 canvas
         self.assertFalse(self.game.fullscreen)
         self.assertEqual(self.game.screen.get_size(), (self.game.WIDTH, self.game.HEIGHT))
         self.assertEqual(self.game.renderer.chunk_rebuild_budget_ms, 2.0)
 
-        # Toggle fullscreen ON and back OFF cleanly without breaking rendering
+        # Simulate Windows maximized window (1920x1009 with titlebar + taskbar -> non-16:9 ratio)
+        # and verify 100% edge-to-edge fill (zero black sidebars!) + accurate logical mouse mapping
+        self.game.display_screen = pygame.display.set_mode((1920, 1009), pygame.RESIZABLE)
+        self.game.sync_display_surface()
+        self.assertEqual(self.game.display_screen.get_size(), (1920, 1009))
+        self.assertEqual(self.game.map_mouse_pos((960, 504)), (480, 269))
+        self.assertEqual(self.game.map_mouse_pos((1920, 1009)), (960, 540))
+
+        self.game.main = -1
+        self.game.render_frame()
+        # Check extreme left and right edges of maximized display_screen are filled (no black bars!)
+        left_px = self.game.display_screen.get_at((2, 120))[:3]
+        right_px = self.game.display_screen.get_at((1917, 120))[:3]
+        self.assertGreater(sum(left_px), 30)
+        self.assertGreater(sum(right_px), 30)
+
+        # Restore windowed size and test Fullscreen toggle roundtrip
+        self.game.display_screen = pygame.display.set_mode((self.game.WIDTH, self.game.HEIGHT), pygame.RESIZABLE)
+        self.game.sync_display_surface()
         self.assertTrue(self.game.toggle_fullscreen())
         self.assertTrue(self.game.fullscreen)
         self.assertEqual(self.game.screen.get_size(), (self.game.WIDTH, self.game.HEIGHT))
