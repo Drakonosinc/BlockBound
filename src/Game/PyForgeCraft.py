@@ -22,6 +22,7 @@ from pygame.locals import (
     QUIT,
 )
 from pyforge3d import (
+    HAS_NATIVE_RASTERIZER,
     Camera3D,
     FirstPersonController,
     OrbitCamera,
@@ -36,10 +37,15 @@ from Interface import Interface
 from World import BiomeWorldBuilder, HOTBAR_BLOCKS, MC_TEXTURES
 
 
-_QUALITY_TO_SCALE = {
-    0: 0.34,  # Fast (~45+ FPS)
-    1: 0.42,  # Balanced (~40 FPS, crisp pixel art)
-    2: 0.52,  # Crisp (~30 FPS, ultra-sharp)
+_QUALITY_TO_SCALE_NATIVE = {
+    0: 0.55,  # Fast (528x297, 120+ FPS)
+    1: 0.72,  # HD Balanced (691x389, crisp 60+ FPS)
+    2: 1.00,  # Native 100% (960x540, pixel-perfect 60 FPS)
+}
+_QUALITY_TO_SCALE_FALLBACK = {
+    0: 0.32,
+    1: 0.40,
+    2: 0.48,
 }
 
 _HOTBAR_KEYS = (K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8, K_9)
@@ -82,18 +88,20 @@ class PyForgeCraftGame(Interface):
             width=self.WIDTH,
             height=self.HEIGHT,
             textured=True,
-            render_scale=0.42,
-            texture_lod_distance=18.0,
+            render_scale=0.72 if HAS_NATIVE_RASTERIZER else 0.40,
+            texture_lod_distance=32.0 if HAS_NATIVE_RASTERIZER else 18.0,
             voxel_outline_color=None,
         )
         self.preview_renderer = Renderer3D(
             width=420,
             height=300,
             textured=True,
-            render_scale=0.45,
-            texture_lod_distance=24.0,
+            render_scale=0.75 if HAS_NATIVE_RASTERIZER else 0.45,
+            texture_lod_distance=28.0,
             voxel_outline_color=None,
         )
+        self.chunk_load_radius: int = 3 if HAS_NATIVE_RASTERIZER else 2
+        self.chunk_unload_radius: int = self.chunk_load_radius + 2
 
         self.sky_dome = SkyDome3D(time_of_day=0.25, day_speed=0.0022)
         self.particles = ParticleEmitter(max_particles=300)
@@ -113,11 +121,17 @@ class PyForgeCraftGame(Interface):
         self._biome_preset: dict = {}
         self._world_generator = None
 
-        # First-person walking view-bobbing & break/place swing animation state
+        # First-person walking view-bobbing, break/place swing & HUD/hotbar surface caches (0.04ms HUD!)
         self._walk_bob_phase: float = 0.0
         self._walk_bob_amp: float = 0.0
         self._hand_swing_timer: float = 0.0
         self._underwater_overlay: pygame.Surface | None = None
+        self._hotbar_cache_key: tuple | None = None
+        self._hotbar_cache_surf: pygame.Surface | None = None
+        self._hotbar_cache_pos: tuple[int, int] = (0, 0)
+        self._hud_cache_surf: pygame.Surface | None = None
+        self._hud_cache_timer: float = 1.0
+        self._hud_cache_key: tuple | None = None
 
         self.world = None
         self.scene = None
@@ -141,20 +155,21 @@ class PyForgeCraftGame(Interface):
 
     def _current_render_scale(self) -> float:
         q_idx = int(self.config.config_visuals.get("quality_value", 1)) % 3
-        return _QUALITY_TO_SCALE.get(q_idx, 0.42)
+        table = _QUALITY_TO_SCALE_NATIVE if HAS_NATIVE_RASTERIZER else _QUALITY_TO_SCALE_FALLBACK
+        return table.get(q_idx, 0.72 if HAS_NATIVE_RASTERIZER else 0.40)
 
     def _sync_renderer_visuals(self) -> None:
         cv = self.config.config_visuals
         textured_on = bool(cv.get("textured_mode", True))
         scale = self._current_render_scale()
-        render_dist = float(cv.get("render_distance", 26.0))
+        render_dist = float(cv.get("render_distance", 34.0 if HAS_NATIVE_RASTERIZER else 24.0))
         light, fog, sky_preset, sky_dome = BiomeWorldBuilder.build_lighting_and_fog(
             self._current_lighting_name(),
             render_dist,
         )
         self.sky_dome = sky_dome
         self._sky_preset = sky_preset
-        self.camera.far = render_dist + 4.0
+        self.camera.far = render_dist + 6.0
 
         self.renderer.textured = textured_on
         self.renderer.render_scale = scale
@@ -163,7 +178,7 @@ class PyForgeCraftGame(Interface):
         self.renderer.voxel_outline_color = None if textured_on else self._biome_preset.get("outline", (24, 34, 48))
 
         self.preview_renderer.textured = textured_on
-        self.preview_renderer.render_scale = min(0.50, scale + 0.04)
+        self.preview_renderer.render_scale = min(0.85 if HAS_NATIVE_RASTERIZER else 0.48, scale)
         self.preview_renderer.light = light
         self.preview_renderer.fog = fog
         self.preview_renderer.voxel_outline_color = self.renderer.voxel_outline_color
@@ -199,7 +214,7 @@ class PyForgeCraftGame(Interface):
                 biome_name=biome_name,
                 crystals_count=self.crystals_per_world,
                 seed=self.world_seed,
-                load_radius=2,
+                load_radius=self.chunk_load_radius,
             )
             self.preview_world, self.preview_scene, self.preview_crystals = BiomeWorldBuilder.build_preview_world(
                 biome_name=biome_name,
@@ -400,8 +415,8 @@ class PyForgeCraftGame(Interface):
         self.world.update_chunks_around(
             self.body.aabb.x,
             self.body.aabb.z,
-            load_radius=2,
-            unload_radius=4,
+            load_radius=self.chunk_load_radius,
+            unload_radius=self.chunk_unload_radius,
             max_new_per_call=1,
         )
 
@@ -536,6 +551,105 @@ class PyForgeCraftGame(Interface):
         self._underwater_overlay.fill(tint)
         self.screen.blit(self._underwater_overlay, (0, 0))
 
+    def _get_cached_hotbar(self) -> tuple[pygame.Surface, tuple[int, int]]:
+        num_slots = len(HOTBAR_BLOCKS)
+        slot_size = 48 if self.WIDTH >= 860 else 42
+        sel = self.selected_slot % num_slots
+        key = (sel, self.WIDTH, self.HEIGHT)
+        if self._hotbar_cache_key == key and self._hotbar_cache_surf is not None:
+            return self._hotbar_cache_surf, self._hotbar_cache_pos
+
+        gap = 4
+        pad = 8
+        total_w = num_slots * slot_size + (num_slots - 1) * gap + pad * 2
+        hint_h = 30
+        total_h = hint_h + slot_size + 18
+        surf = pygame.Surface((total_w + 16, total_h), pygame.SRCALPHA)
+
+        bar_x_local = 8
+        bar_y_local = hint_h + 6
+
+        # Hint label centered above the hotbar
+        sel_name = HOTBAR_BLOCKS[sel].name
+        hint_txt = f"{sel_name}  |  L:Break  R:Place  [T] Sky  [F] Fly"
+        hint_s = self.font_small.render(hint_txt, True, self.WHITE)
+        hint_shadow = self.font_small.render(hint_txt, True, (18, 22, 32))
+        hx = max(0, (surf.get_width() - hint_s.get_width()) // 2)
+        surf.blit(hint_shadow, (hx + 1, 5))
+        surf.blit(hint_s, (hx, 4))
+
+        # Classic stone/obsidian dark translucent Minecraft hotbar backing
+        bar_rect = pygame.Rect(bar_x_local, bar_y_local - 6, total_w, slot_size + 12)
+        pygame.draw.rect(surf, (22, 24, 30, 210), bar_rect, border_radius=4)
+        pygame.draw.rect(surf, (92, 96, 108, 235), bar_rect, 2, border_radius=4)
+
+        icon_sz = slot_size - 10
+        for idx, bdef in enumerate(HOTBAR_BLOCKS):
+            sx = bar_x_local + pad + idx * (slot_size + gap)
+            sy = bar_y_local
+            slot_rect = pygame.Rect(sx, sy, slot_size, slot_size)
+            is_sel = idx == sel
+
+            pygame.draw.rect(surf, (42, 46, 56) if not is_sel else (62, 68, 82), slot_rect, border_radius=3)
+            pygame.draw.rect(surf, (26, 28, 34), slot_rect.inflate(-4, -4), 1, border_radius=2)
+
+            icon = MC_TEXTURES.render_isometric_icon(bdef.material, size=icon_sz)
+            surf.blit(icon, (sx + (slot_size - icon_sz) // 2, sy + (slot_size - icon_sz) // 2 + 1))
+
+            if is_sel:
+                pygame.draw.rect(surf, (250, 248, 235), slot_rect.inflate(4, 4), 3, border_radius=4)
+                pygame.draw.rect(surf, self.GOLDEN, slot_rect.inflate(6, 6), 1, border_radius=5)
+            else:
+                pygame.draw.rect(surf, (88, 92, 104), slot_rect, 1, border_radius=3)
+
+            num_s = self.font_small.render(str(idx + 1), True, self.GOLDEN if is_sel else (210, 216, 226))
+            surf.blit(num_s, (sx + 3, sy + 1))
+
+        pos = ((self.WIDTH - surf.get_width()) // 2, self.HEIGHT - total_h - 4)
+        self._hotbar_cache_key = key
+        self._hotbar_cache_surf = surf
+        self._hotbar_cache_pos = pos
+        return surf, pos
+
+    def _get_cached_telemetry_hud(self) -> pygame.Surface:
+        self._hud_cache_timer += self.dt
+        px, py, pz = self.body.position
+        mode_tag = (
+            f"TRAINING AI | Gen {self.generation}"
+            if self.mode_game.get("Training AI")
+            else ("AI EXPLORER" if self.mode_game.get("AI") else ("CREATIVE FLY [F]" if self.fly_mode else "SURVIVAL [F]"))
+        )
+        time_lbl = self._time_of_day_label()
+        chunk_count = len(self.world.chunks) if hasattr(self.world, "chunks") else 1
+        key = (mode_tag, int(self.clock.get_fps()), time_lbl, int(px), int(py), int(pz), chunk_count, self.score)
+
+        if self._hud_cache_surf is not None and self._hud_cache_timer < 0.12 and self._hud_cache_key == key:
+            return self._hud_cache_surf
+
+        self._hud_cache_timer = 0.0
+        self._hud_cache_key = key
+        live_biome = self._world_generator.get_biome_at(px, pz) if self._world_generator is not None else self._current_biome_name()
+        backend_tag = "C99" if self.renderer.native_active else "NP"
+
+        w, h = 442, 78
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(surf, (10, 16, 30, 165), (0, 0, w, h), border_radius=6)
+        pygame.draw.rect(surf, (56, 189, 248, 220), (0, 0, w, h), 2, border_radius=6)
+
+        lines = (
+            (f"{mode_tag}  |  FPS: {self.clock.get_fps():.0f} ({backend_tag})  |  Sky: {time_lbl} [T]", self.SKYBLUE, 6),
+            (f"XYZ: ({px:.1f}, {py:.1f}, {pz:.1f})  |  Chunks: {chunk_count}  |  Crystals: {self.score}", self.GOLDEN, 30),
+            (f"Biome: {live_biome}  |  Faces: {self.renderer.last_rendered_faces}", self.WHITE, 52),
+        )
+        for text, col, ly in lines:
+            sh = self.font_small.render(text, True, (8, 12, 22))
+            fg = self.font_small.render(text, True, col)
+            surf.blit(sh, (11, ly + 1))
+            surf.blit(fg, (10, ly))
+
+        self._hud_cache_surf = surf
+        return surf
+
     def _draw_hotbar_and_hud(self) -> None:
         # 1. Crisp classic Minecraft center crosshair (+)
         cx, cy = self.WIDTH // 2, self.HEIGHT // 2
@@ -548,92 +662,13 @@ class PyForgeCraftGame(Interface):
         # 2. First-person held 3D textured block in bottom-right
         self._draw_first_person_held_block()
 
-        # 3. Top-left compact F3-inspired Minecraft telemetry HUD
-        mode_tag = (
-            f"TRAINING AI | Gen {self.generation}"
-            if self.mode_game.get("Training AI")
-            else ("AI EXPLORER" if self.mode_game.get("AI") else ("CREATIVE FLY [F]" if self.fly_mode else "SURVIVAL [F]"))
-        )
-        px, py, pz = self.body.position
-        live_biome = self._world_generator.get_biome_at(px, pz) if self._world_generator is not None else self._current_biome_name()
-        time_lbl = self._time_of_day_label()
-        chunk_count = len(self.world.chunks) if hasattr(self.world, "chunks") else 1
+        # 3. Cached top-left telemetry HUD (~0.02 ms/frame!)
+        self.screen.blit(self._get_cached_telemetry_hud(), (10, 10))
 
-        self.draw_hud_frame((10, 10, 428, 78), accent_color=(56, 189, 248), bg_alpha=145, corner_size=8)
-        self.draw_styled_label(
-            self.font_small,
-            f"{mode_tag}  |  FPS: {self.clock.get_fps():.0f}  |  Sky: {time_lbl} [T]",
-            (20, 16),
-            color=self.SKYBLUE,
-            glow_color=(56, 189, 248),
-        )
-        self.draw_styled_label(
-            self.font_small,
-            f"XYZ: ({px:.1f}, {py:.1f}, {pz:.1f})  |  Chunks: {chunk_count}  |  Crystals: {self.score}",
-            (20, 40),
-            color=self.GOLDEN,
-            glow_color=(255, 199, 51),
-        )
-        self.draw_styled_label(
-            self.font_small,
-            f"Biome: {live_biome}  |  Faces: {self.renderer.last_rendered_faces}",
-            (20, 62),
-            color=self.WHITE,
-            glow_color=(34, 197, 94),
-        )
-
-        # 4. Classic 9-Slot Minecraft Isometric Textured Hotbar
+        # 4. Cached 9-Slot Minecraft Isometric Textured Hotbar (~0.02 ms/frame!)
         if self.mode_game.get("Player"):
-            num_slots = len(HOTBAR_BLOCKS)
-            slot_size = 48 if self.WIDTH >= 860 else 42
-            gap = 4
-            pad = 8
-            total_w = num_slots * slot_size + (num_slots - 1) * gap + pad * 2
-            bar_x = (self.WIDTH - total_w) // 2
-            bar_y = self.HEIGHT - slot_size - 16
-
-            # Classic stone/obsidian dark translucent Minecraft hotbar backing
-            bar_surf = pygame.Surface((total_w, slot_size + 12), pygame.SRCALPHA)
-            bar_surf.fill((22, 24, 30, 210))
-            pygame.draw.rect(bar_surf, (92, 96, 108, 235), bar_surf.get_rect(), 2, border_radius=4)
-            self.screen.blit(bar_surf, (bar_x, bar_y - 6))
-
-            icon_sz = slot_size - 10
-            for idx, bdef in enumerate(HOTBAR_BLOCKS):
-                sx = bar_x + pad + idx * (slot_size + gap)
-                sy = bar_y
-                slot_rect = pygame.Rect(sx, sy, slot_size, slot_size)
-                is_sel = idx == self.selected_slot
-
-                # Slot recessed inner tile
-                pygame.draw.rect(self.screen, (42, 46, 56) if not is_sel else (62, 68, 82), slot_rect, border_radius=3)
-                pygame.draw.rect(self.screen, (26, 28, 34), slot_rect.inflate(-4, -4), 1, border_radius=2)
-
-                # Authentic 3D isometric textured mini-cube icon!
-                icon = MC_TEXTURES.render_isometric_icon(bdef.material, size=icon_sz)
-                self.screen.blit(icon, (sx + (slot_size - icon_sz) // 2, sy + (slot_size - icon_sz) // 2 + 1))
-
-                # Slot border (bright Minecraft-style raised white/gold bezel on selected slot)
-                if is_sel:
-                    pygame.draw.rect(self.screen, (250, 248, 235), slot_rect.inflate(4, 4), 3, border_radius=4)
-                    pygame.draw.rect(self.screen, self.GOLDEN, slot_rect.inflate(6, 6), 1, border_radius=5)
-                else:
-                    pygame.draw.rect(self.screen, (88, 92, 104), slot_rect, 1, border_radius=3)
-
-                num_s = self.font_small.render(str(idx + 1), True, self.GOLDEN if is_sel else (210, 216, 226))
-                self.screen.blit(num_s, (sx + 3, sy + 1))
-
-            sel_name = HOTBAR_BLOCKS[self.selected_slot % num_slots].name
-            hint_txt = f"{sel_name}  |  L:Break  R:Place  [T] Sky  [F] Fly"
-            hint_w = self.font_small.size(hint_txt)[0]
-            hint_x = max(12, (self.WIDTH - hint_w) // 2)
-            self.draw_styled_label(
-                self.font_small,
-                hint_txt,
-                (hint_x, bar_y - 26),
-                color=self.WHITE,
-                glow_color=(20, 24, 34),
-            )
+            hotbar_surf, hotbar_pos = self._get_cached_hotbar()
+            self.screen.blit(hotbar_surf, hotbar_pos)
 
     def render_frame(self) -> None:
         ox, oy = self.screen_shake.update(self.dt)

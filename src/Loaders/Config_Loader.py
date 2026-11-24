@@ -21,10 +21,10 @@ class Config:
         self.config_visuals["biome_value"] = int(self.config_visuals.get("biome_value", 0)) % 3
         self.config_visuals["lighting_modes"] = ["Daylight", "Sunset", "Midnight"]
         self.config_visuals["lighting_value"] = int(self.config_visuals.get("lighting_value", 0)) % 3
-        self.config_visuals.setdefault("render_distance", 26.0)
+        self.config_visuals.setdefault("render_distance", 34.0)
         self.config_visuals.setdefault("show_outlines", False)
         self.config_visuals.setdefault("textured_mode", True)
-        self.config_visuals["quality_modes"] = ["Fast", "Balanced", "Crisp"]
+        self.config_visuals["quality_modes"] = ["Fast", "HD Balanced", "Native 100%"]
         self.config_visuals["quality_value"] = int(self.config_visuals.get("quality_value", 1)) % 3
 
     def _normalize_ai_config(self):
@@ -72,10 +72,10 @@ class Config:
                 "biome_value": 0,
                 "lighting_modes": ["Daylight", "Sunset", "Midnight"],
                 "lighting_value": 0,
-                "render_distance": 26.0,
+                "render_distance": 34.0,
                 "show_outlines": False,
                 "textured_mode": True,
-                "quality_modes": ["Fast", "Balanced", "Crisp"],
+                "quality_modes": ["Fast", "HD Balanced", "Native 100%"],
                 "quality_value": 1,
             }
         if keys or alls:

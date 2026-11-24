@@ -127,16 +127,16 @@ class TestPyForgeCraft3D(unittest.TestCase):
         self.game.world.set_block(4, 15, 4, MC_TEXTURES.GLOWSTONE)
         self.assertEqual(self.game.world.get_block(4, 15, 4), MC_TEXTURES.GLOWSTONE)
 
-        # Fly far away (+56 blocks in X) so new infinite chunks stream in and origin chunk unloads
-        self.game.body.position = (60.5, 14.0, 4.5)
-        for _ in range(25):
+        # Fly far away (+72 blocks in X) so new infinite chunks stream in and origin chunk unloads
+        self.game.body.position = (76.5, 14.0, 4.5)
+        for _ in range(35):
             self.game.step_simulation(1.0 / 60.0, fly_mode=True)
-        self.assertIn((7, 0), self.game.world.chunks)
+        self.assertIn((9, 0), self.game.world.chunks)
         self.assertNotIn((0, 0), self.game.world.chunks)
 
         # Fly back to origin and verify the Glowstone monument persisted across unload/reload!
         self.game.body.position = (4.5, 14.0, 4.5)
-        for _ in range(25):
+        for _ in range(35):
             self.game.step_simulation(1.0 / 60.0, fly_mode=True)
         self.assertIn((0, 0), self.game.world.chunks)
         self.assertEqual(self.game.world.get_block(4, 15, 4), MC_TEXTURES.GLOWSTONE)
