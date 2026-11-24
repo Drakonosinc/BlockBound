@@ -21,7 +21,11 @@ class Config:
         self.config_visuals["biome_value"] = int(self.config_visuals.get("biome_value", 0)) % 3
         self.config_visuals["lighting_modes"] = ["Daylight", "Sunset", "Midnight"]
         self.config_visuals["lighting_value"] = int(self.config_visuals.get("lighting_value", 0)) % 3
-        self.config_visuals.setdefault("render_distance", 34.0)
+        self.config_visuals["render_distance_options"] = [4, 6, 8, 10, 12]
+        self.config_visuals["render_distance_idx"] = int(self.config_visuals.get("render_distance_idx", 1)) % 5
+        self.config_visuals["fov_options"] = [65, 75, 85, 95]
+        self.config_visuals["fov_idx"] = int(self.config_visuals.get("fov_idx", 1)) % 4
+        self.config_visuals.setdefault("fog_enabled", True)
         self.config_visuals.setdefault("show_outlines", False)
         self.config_visuals.setdefault("textured_mode", True)
         self.config_visuals["quality_modes"] = ["Fast", "HD Balanced", "Native 100%"]
@@ -72,7 +76,11 @@ class Config:
                 "biome_value": 0,
                 "lighting_modes": ["Daylight", "Sunset", "Midnight"],
                 "lighting_value": 0,
-                "render_distance": 34.0,
+                "render_distance_options": [4, 6, 8, 10, 12],
+                "render_distance_idx": 1,  # Default: 6 chunks (~48-block radius, ~96-block wide horizon!)
+                "fov_options": [65, 75, 85, 95],
+                "fov_idx": 1,              # Default: 75 deg
+                "fog_enabled": True,
                 "show_outlines": False,
                 "textured_mode": True,
                 "quality_modes": ["Fast", "HD Balanced", "Native 100%"],

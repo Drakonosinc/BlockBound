@@ -41,16 +41,32 @@ class TestPyForgeCraft3D(unittest.TestCase):
         self.game.reset_world(regenerate=True)
 
     def test_01_biomes_and_lighting_presets(self) -> None:
+        # Test all 3 world presets x 3 lighting presets + Render Distance, FOV & Fog controls!
         for b_idx in range(3):
+            self.game.config.config_visuals["biome_value"] = b_idx
+            self.game.apply_visual_settings(regenerate=True)
             for l_idx in range(3):
-                self.game.config.config_visuals["biome_value"] = b_idx
                 self.game.config.config_visuals["lighting_value"] = l_idx
-                self.game.apply_visual_settings()
+                self.game.apply_visual_settings(regenerate=False)
                 self.assertGreater(self.game.world.total_blocks, 400)
-                self.assertGreater(len(self.game.crystals), 0)
                 self.game.render_frame()
+        # Verify Render Distance (4..12 chunks), FOV (65..95) & Fog toggle apply live
+        self.game.config.config_visuals["render_distance_idx"] = 2  # 8 Chunks
+        self.game.config.config_visuals["fov_idx"] = 2              # 85 deg
+        self.game.config.config_visuals["fog_enabled"] = False
+        self.game.apply_visual_settings(regenerate=False)
+        self.assertEqual(self.game.chunk_load_radius, 8)
+        self.assertAlmostEqual(self.game.camera.fov, 85.0, places=1)
+        self.assertFalse(self.game.renderer.fog.enabled)
+        self.game.render_frame()
 
     def test_02_gravity_jump_and_crystal_pickup(self) -> None:
+        # Verify yellow AI crystals are hidden in pure Player mode!
+        self.game.mode_game = {"Training AI": False, "Player": True, "AI": False}
+        self.game._sync_crystal_visibility()
+        for c in self.game.crystals:
+            self.assertFalse(c.mesh.visible)
+
         for _ in range(55):
             self.game.step_simulation(1.0 / 60.0, fly_mode=False)
         self.assertTrue(self.game.body.on_ground)
@@ -58,8 +74,12 @@ class TestPyForgeCraft3D(unittest.TestCase):
         self.game.step_simulation(1.0 / 60.0, fly_mode=False)
         self.assertFalse(self.game.body.on_ground)
 
+        # In AI Explorer mode, crystals are visible & collectible as neural rewards!
+        self.game.mode_game = {"Training AI": False, "Player": False, "AI": True}
+        self.game._sync_crystal_visibility()
         prev_score = self.game.score
         c0 = next(c for c in self.game.crystals if not c.collected)
+        self.assertTrue(c0.mesh.visible)
         self.game.body.position = (c0.x, c0.y, c0.z)
         self.game.step_simulation(1.0 / 60.0, fly_mode=True)
         self.assertTrue(c0.collected)
@@ -127,11 +147,12 @@ class TestPyForgeCraft3D(unittest.TestCase):
         self.game.world.set_block(4, 15, 4, MC_TEXTURES.GLOWSTONE)
         self.assertEqual(self.game.world.get_block(4, 15, 4), MC_TEXTURES.GLOWSTONE)
 
-        # Fly far away (+72 blocks in X) so new infinite chunks stream in and origin chunk unloads
-        self.game.body.position = (76.5, 14.0, 4.5)
+        # Fly far away past chunk_unload_radius so new infinite chunks stream in and origin chunk unloads
+        far_chunk_x = self.game.chunk_unload_radius + 3
+        self.game.body.position = (far_chunk_x * 8 + 4.5, 14.0, 4.5)
         for _ in range(35):
             self.game.step_simulation(1.0 / 60.0, fly_mode=True)
-        self.assertIn((9, 0), self.game.world.chunks)
+        self.assertIn((far_chunk_x, 0), self.game.world.chunks)
         self.assertNotIn((0, 0), self.game.world.chunks)
 
         # Fly back to origin and verify the Glowstone monument persisted across unload/reload!

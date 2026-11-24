@@ -87,16 +87,16 @@ class PyForgeCraftGame(Interface):
         self.world_size: int = int(self.config.config_game.get("world_size", 16))
         self.crystals_per_world: int = int(self.config.config_game.get("crystals_per_world", 8))
 
-        self.camera = Camera3D(position=(4.5, 6.5, 4.5), yaw=0.35, pitch=-0.16, fov=74.0, near=0.15, far=38.0)
+        self.camera = Camera3D(position=(4.5, 6.5, 4.5), yaw=0.35, pitch=-0.16, fov=75.0, near=0.06, far=60.0)
         self.controller = FirstPersonController(self.camera, move_speed=5.8, mouse_sensitivity=0.0026)
 
-        self.preview_camera = Camera3D(position=(4.0, 10.0, -8.0), fov=62.0, near=0.2, far=38.0)
+        self.preview_camera = Camera3D(position=(4.0, 10.0, -8.0), fov=62.0, near=0.1, far=48.0)
         self.preview_orbit = OrbitCamera(
             self.preview_camera,
             target=(4.0, 5.2, 4.0),
-            distance=17.5,
+            distance=19.5,
             azimuth=0.55,
-            elevation=0.52,
+            elevation=0.50,
         )
 
         self.renderer = Renderer3D(
@@ -104,7 +104,7 @@ class PyForgeCraftGame(Interface):
             height=self.HEIGHT,
             textured=True,
             render_scale=0.72 if HAS_NATIVE_RASTERIZER else 0.40,
-            texture_lod_distance=32.0 if HAS_NATIVE_RASTERIZER else 18.0,
+            texture_lod_distance=64.0 if HAS_NATIVE_RASTERIZER else 28.0,
             voxel_outline_color=None,
         )
         self.preview_renderer = Renderer3D(
@@ -112,10 +112,10 @@ class PyForgeCraftGame(Interface):
             height=300,
             textured=True,
             render_scale=0.75 if HAS_NATIVE_RASTERIZER else 0.45,
-            texture_lod_distance=28.0,
+            texture_lod_distance=36.0,
             voxel_outline_color=None,
         )
-        self.chunk_load_radius: int = 3 if HAS_NATIVE_RASTERIZER else 2
+        self.chunk_load_radius: int = 6 if HAS_NATIVE_RASTERIZER else 3
         self.chunk_unload_radius: int = self.chunk_load_radius + 2
 
         self.sky_dome = SkyDome3D(time_of_day=0.25, day_speed=0.0022)
@@ -201,21 +201,51 @@ class PyForgeCraftGame(Interface):
         table = _QUALITY_TO_SCALE_NATIVE if HAS_NATIVE_RASTERIZER else _QUALITY_TO_SCALE_FALLBACK
         return table.get(q_idx, 0.72 if HAS_NATIVE_RASTERIZER else 0.40)
 
+    def _current_render_distance_chunks(self) -> int:
+        cv = self.config.config_visuals
+        opts = cv.get("render_distance_options", [4, 6, 8, 10, 12])
+        idx = int(cv.get("render_distance_idx", 1)) % len(opts)
+        return int(opts[idx])
+
+    def _current_fov(self) -> float:
+        cv = self.config.config_visuals
+        opts = cv.get("fov_options", [65, 75, 85, 95])
+        idx = int(cv.get("fov_idx", 1)) % len(opts)
+        return float(opts[idx])
+
+    def _crystals_enabled(self) -> bool:
+        """Yellow AI Energy Crystal objectives appear ONLY in AI / Training AI modes, keeping Player mode pure Minecraft!"""
+        return bool(self.mode_game.get("AI") or self.mode_game.get("Training AI"))
+
+    def _sync_crystal_visibility(self) -> None:
+        show = self._crystals_enabled()
+        for c in self.crystals:
+            c.mesh.visible = show and (not c.collected)
+
     def _sync_renderer_visuals(self) -> None:
         cv = self.config.config_visuals
         textured_on = bool(cv.get("textured_mode", True))
+        fog_on = bool(cv.get("fog_enabled", True))
         scale = self._current_render_scale()
-        render_dist = float(cv.get("render_distance", 34.0 if HAS_NATIVE_RASTERIZER else 24.0))
+        dist_chunks = self._current_render_distance_chunks()
+        self.chunk_load_radius = dist_chunks
+        self.chunk_unload_radius = dist_chunks + 2
+
+        view_blocks = float(dist_chunks * 8)
         light, fog, sky_preset, sky_dome = BiomeWorldBuilder.build_lighting_and_fog(
             self._current_lighting_name(),
-            render_dist,
+            render_distance=view_blocks,
+            fog_enabled=fog_on,
         )
         self.sky_dome = sky_dome
         self._sky_preset = sky_preset
-        self.camera.far = render_dist + 6.0
+        self.camera.fov = self._current_fov()
+        self.camera.near = 0.06
+        self.camera.far = view_blocks * 1.18 + 8.0
 
         self.renderer.textured = textured_on
         self.renderer.render_scale = scale
+        self.renderer.texture_lod_distance = view_blocks * 1.15 if HAS_NATIVE_RASTERIZER else min(32.0, view_blocks)
         self.renderer.light = light
         self.renderer.fog = fog
         self.renderer.voxel_outline_color = None if textured_on else self._biome_preset.get("outline", (24, 34, 48))
@@ -225,11 +255,22 @@ class PyForgeCraftGame(Interface):
         self.preview_renderer.light = light
         self.preview_renderer.fog = fog
         self.preview_renderer.voxel_outline_color = self.renderer.voxel_outline_color
+        self.invalidate_hud_caches()
 
-    def apply_visual_settings(self) -> None:
-        """Rebuild lighting, sky dome, quality scale, and procedural world immediately when VisualsMenu changes."""
+    def apply_visual_settings(self, regenerate: bool = True) -> None:
+        """Apply Render Distance, FOV, Fog, Sky, Quality, and optional World Preset regeneration live."""
         self._sync_renderer_visuals()
-        self.reset_world(regenerate=True)
+        if regenerate:
+            self.reset_world(regenerate=True)
+        elif self.world is not None:
+            # Immediately stream/unload chunks to reflect the new Render Distance setting
+            self.world.update_chunks_around(
+                self.body.aabb.x,
+                self.body.aabb.z,
+                load_radius=self.chunk_load_radius,
+                unload_radius=self.chunk_unload_radius,
+                max_new_per_call=12,
+            )
 
     def reset_world(self, regenerate: bool = True) -> None:
         self.running = True
@@ -279,6 +320,7 @@ class PyForgeCraftGame(Interface):
                 c.mesh.visible = True
 
         self._sync_renderer_visuals()
+        self._sync_crystal_visibility()
         self.invalidate_hud_caches()
 
         water_lvl = int(self._biome_preset.get("water_level", 3))
@@ -536,6 +578,9 @@ class PyForgeCraftGame(Interface):
         return {self._mining_target: MC_TEXTURES.CRACK_TEXTURES[stage]}
 
     def _check_crystal_pickups(self) -> None:
+        self._sync_crystal_visibility()
+        if not self._crystals_enabled():
+            return
         px, py, pz = self.body.position
         nearest_dist = None
         for c in self.crystals:
@@ -596,7 +641,7 @@ class PyForgeCraftGame(Interface):
             self.body.aabb.z,
             load_radius=self.chunk_load_radius,
             unload_radius=self.chunk_unload_radius,
-            max_new_per_call=1,
+            max_new_per_call=3,
         )
 
         in_liquid = self._is_point_in_liquid(self.body.aabb.x, self.body.aabb.min_y + 0.35, self.body.aabb.z)
@@ -974,7 +1019,7 @@ class PyForgeCraftGame(Interface):
                 icon = MC_TEXTURES.render_isometric_icon(st.material, size=icon_sz)
                 surf.blit(icon, (sx + (slot_size - icon_sz) // 2, sy + (slot_size - icon_sz) // 2 + 1))
 
-                cnt_str = "∞" if self.fly_mode else str(st.count)
+                cnt_str = "INF" if self.fly_mode else str(st.count)
                 cnt_sh = self.font_small.render(cnt_str, True, (10, 12, 18))
                 cnt_fg = self.font_small.render(cnt_str, True, (255, 255, 255))
                 cx_t = sx + slot_size - cnt_fg.get_width() - 3
@@ -1007,7 +1052,18 @@ class PyForgeCraftGame(Interface):
         )
         time_lbl = self._time_of_day_label()
         chunk_count = len(self.world.chunks) if hasattr(self.world, "chunks") else 1
-        key = (mode_tag, int(self.clock.get_fps()), time_lbl, int(px), int(py), int(pz), chunk_count, self.score, len(self.dropped_items))
+        key = (
+            mode_tag,
+            int(self.clock.get_fps()),
+            time_lbl,
+            int(px),
+            int(py),
+            int(pz),
+            chunk_count,
+            self.chunk_load_radius,
+            self.score,
+            len(self.dropped_items),
+        )
 
         if self._hud_cache_surf is not None and self._hud_cache_timer < 0.12 and self._hud_cache_key == key:
             return self._hud_cache_surf
@@ -1017,19 +1073,26 @@ class PyForgeCraftGame(Interface):
         live_biome = self._world_generator.get_biome_at(px, pz) if self._world_generator is not None else self._current_biome_name()
         backend_tag = "C99" if self.renderer.native_active else "NP"
 
-        w, h = 442, 78
+        mid_metric = (
+            f"Crystals: {self.score}"
+            if self._crystals_enabled()
+            else f"Dist: {self.chunk_load_radius}ch ({self.chunk_load_radius * 8}m)"
+        )
+        lines = (
+            (f"{mode_tag}  |  FPS: {self.clock.get_fps():.0f} ({backend_tag})  |  Sky: {time_lbl} [T]", self.SKYBLUE, 6),
+            (f"XYZ: ({px:.1f}, {py:.1f}, {pz:.1f})  |  Chunks: {chunk_count}  |  {mid_metric}", self.GOLDEN, 30),
+            (f"Biome: {live_biome}  |  Faces: {self.renderer.last_rendered_faces}  |  Drops: {len(self.dropped_items)}", self.WHITE, 52),
+        )
+        rendered = [
+            (self.font_small.render(text, True, (8, 12, 22)), self.font_small.render(text, True, col), ly)
+            for text, col, ly in lines
+        ]
+        max_line_w = max(fg.get_width() for _, fg, _ in rendered)
+        w, h = max(460, max_line_w + 24), 78
         surf = pygame.Surface((w, h), pygame.SRCALPHA)
         pygame.draw.rect(surf, (10, 16, 30, 165), (0, 0, w, h), border_radius=6)
         pygame.draw.rect(surf, (56, 189, 248, 220), (0, 0, w, h), 2, border_radius=6)
-
-        lines = (
-            (f"{mode_tag}  |  FPS: {self.clock.get_fps():.0f} ({backend_tag})  |  Sky: {time_lbl} [T]", self.SKYBLUE, 6),
-            (f"XYZ: ({px:.1f}, {py:.1f}, {pz:.1f})  |  Chunks: {chunk_count}  |  Crystals: {self.score}", self.GOLDEN, 30),
-            (f"Biome: {live_biome}  |  Faces: {self.renderer.last_rendered_faces}  |  Drops: {len(self.dropped_items)}", self.WHITE, 52),
-        )
-        for text, col, ly in lines:
-            sh = self.font_small.render(text, True, (8, 12, 22))
-            fg = self.font_small.render(text, True, col)
+        for sh, fg, ly in rendered:
             surf.blit(sh, (11, ly + 1))
             surf.blit(fg, (10, ly))
 

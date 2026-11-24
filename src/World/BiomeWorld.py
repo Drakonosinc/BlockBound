@@ -309,14 +309,15 @@ class BiomeWorldBuilder:
     @staticmethod
     def build_lighting_and_fog(
         lighting_name: str,
-        render_distance: float = 28.0,
+        render_distance: float = 52.0,
+        fog_enabled: bool = True,
     ) -> tuple[DirectionalLight, Fog3D, dict, SkyDome3D]:
         preset = LIGHTING_PRESETS.get(lighting_name, LIGHTING_PRESETS["Daylight"])
         sky_dome = SkyDome3D(
             time_of_day=float(preset["time_of_day"]),
             day_speed=float(preset.get("day_speed", 0.002)),
-            cloud_height=20.0,
-            cloud_count=16,
+            cloud_height=22.0,
+            cloud_count=20,
             seed=11,
         )
         light = DirectionalLight(
@@ -326,9 +327,9 @@ class BiomeWorldBuilder:
         )
         fog = Fog3D(
             color=preset["fog_color"],
-            near=max(10.0, float(render_distance) * 0.52),
-            far=max(18.0, float(render_distance)),
-            enabled=True,
+            near=max(20.0, float(render_distance) * 0.68),
+            far=max(32.0, float(render_distance) * 1.04),
+            enabled=bool(fog_enabled),
         )
         sky_dome.sync_lighting(light, fog)
         return light, fog, preset, sky_dome
@@ -414,13 +415,14 @@ class BiomeWorldBuilder:
         biome_name: str = "Infinite Overworld",
         crystals_count: int = 8,
         seed: int = 42,
-        load_radius: int = 2,
+        load_radius: int = 6,
     ) -> tuple[ChunkedVoxelWorld, Scene3D, list[EnergyCrystal], dict, InfiniteBiomeGenerator]:
         canonical_name = _PRESET_ALIASES.get(biome_name, biome_name)
         gen = InfiniteBiomeGenerator(world_type=canonical_name, seed=seed)
-        world = ChunkedVoxelWorld(chunk_size=8, generator_fn=gen.generate_chunk)
-        # Generate initial neighborhood around spawn (4, 4)
-        world.update_chunks_around(4.0, 4.0, load_radius=load_radius, unload_radius=load_radius + 2, max_new_per_call=32)
+        world = ChunkedVoxelWorld(chunk_size=8, generator_fn=gen.generate_chunk, greedy_meshing=True)
+        # Pre-generate inner rings immediately (fast!), outer rings stream smoothly as frames run
+        init_radius = min(int(load_radius), 4)
+        world.update_chunks_around(4.0, 4.0, load_radius=init_radius, unload_radius=load_radius + 2, max_new_per_call=80)
 
         scene = Scene3D()
         crystals = BiomeWorldBuilder.spawn_crystals_around(
@@ -440,11 +442,11 @@ class BiomeWorldBuilder:
         biome_name: str = "Infinite Overworld",
         seed: int = 42,
     ) -> tuple[ChunkedVoxelWorld, Scene3D, list[EnergyCrystal]]:
-        """Compact 1-chunk-radius diorama for blazing-fast live 3D rotating menu previews."""
+        """Compact 2-chunk-radius diorama for blazing-fast live 3D rotating menu previews (no AI pyramids)."""
         world, scene, crystals, _, _ = BiomeWorldBuilder.generate_world(
             biome_name=biome_name,
-            crystals_count=4,
+            crystals_count=0,
             seed=seed,
-            load_radius=1,
+            load_radius=2,
         )
         return world, scene, crystals
