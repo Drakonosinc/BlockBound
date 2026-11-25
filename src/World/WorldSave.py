@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from .BiomeWorld import WORLD_PRESET_NAMES
+from .Inventory import ChestStorage
 from .MinecraftTextures import MC_TEXTURES
 
 
@@ -27,8 +28,12 @@ class WorldSaveManager:
         os.makedirs(os.path.dirname(target), exist_ok=True)
         overrides = game.world.export_overrides(MC_TEXTURES.material_to_id)
         px, py, pz = game.body.position
+        chests_payload = {
+            f"{bx},{by},{bz}": ch_store.to_list()
+            for (bx, by, bz), ch_store in getattr(game, "chests", {}).items()
+        }
         payload = {
-            "version": 2,
+            "version": 3,
             "world_seed": int(game.world_seed),
             "world_type": game._current_biome_name(),
             "time_of_day": float(game.sky_dome.time_of_day),
@@ -43,8 +48,11 @@ class WorldSaveManager:
                 "blocks_broken": int(game.blocks_broken),
                 "blocks_placed": int(game.blocks_placed),
                 "selected_slot": int(game.selected_slot),
+                "hp": float(getattr(game, "player_hp", 20.0)),
+                "hunger": float(getattr(game, "player_hunger", 20.0)),
             },
             "inventory": game.inventory.to_list(),
+            "chests": chests_payload,
             "overrides": overrides,
         }
         with open(target, "w", encoding="utf-8") as f:
@@ -98,10 +106,27 @@ class WorldSaveManager:
         game.blocks_broken = int(player.get("blocks_broken", 0))
         game.blocks_placed = int(player.get("blocks_placed", 0))
         game.selected_slot = int(player.get("selected_slot", 0)) % 9
+        if hasattr(game, "player_hp") and "hp" in player:
+            game.player_hp = max(1.0, min(game.player_max_hp, float(player["hp"])))
+        if hasattr(game, "player_hunger") and "hunger" in player:
+            game.player_hunger = max(0.0, min(game.player_max_hunger, float(player["hunger"])))
 
         inv_list = data.get("inventory")
         if isinstance(inv_list, list):
             game.inventory.from_list(inv_list)
+
+        chests_raw = data.get("chests")
+        if hasattr(game, "chests") and isinstance(chests_raw, dict):
+            game.chests.clear()
+            for key_str, slots_data in chests_raw.items():
+                try:
+                    parts = [int(v) for v in str(key_str).split(",")]
+                    if len(parts) == 3 and isinstance(slots_data, list):
+                        cs = ChestStorage()
+                        cs.from_list(slots_data)
+                        game.chests[(parts[0], parts[1], parts[2])] = cs
+                except Exception:
+                    continue
 
         if "time_of_day" in data:
             game.sky_dome.time_of_day = float(data["time_of_day"]) % 1.0

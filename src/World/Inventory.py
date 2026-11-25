@@ -11,20 +11,61 @@ MAX_STACK_SIZE = 64
 HOTBAR_SLOTS = 9
 BACKPACK_SLOTS = 18
 TOTAL_SLOTS = HOTBAR_SLOTS + BACKPACK_SLOTS
+CHEST_SLOTS = 18
 
 
 @dataclass
 class ItemStack:
     item_id: str
     count: int = 1
+    durability: int | None = None
+    max_durability: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_durability is None:
+            md = MC_TEXTURES.get_max_durability(self.item_id)
+            if md is not None:
+                self.max_durability = md
+                if self.durability is None:
+                    self.durability = md
 
     @property
     def material(self):
         return MC_TEXTURES.id_to_material(self.item_id)
 
     @property
+    def meta(self) -> dict | None:
+        return MC_TEXTURES.get_item_meta(self.item_id)
+
+    @property
+    def is_tool(self) -> bool:
+        return self.max_durability is not None
+
+    @property
+    def is_food(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("kind") == "food"
+
+    @property
+    def max_stack(self) -> int:
+        return MC_TEXTURES.get_max_stack(self.item_id)
+
+    @property
     def name(self) -> str:
         return MC_TEXTURES.get_display_name(self.item_id)
+
+    @property
+    def durability_ratio(self) -> float:
+        if self.max_durability is None or self.max_durability <= 0 or self.durability is None:
+            return 1.0
+        return max(0.0, min(1.0, self.durability / self.max_durability))
+
+    def damage_tool(self, amount: int = 1) -> bool:
+        """Reduce durability by `amount`. Returns True if the tool broke (durability <= 0)."""
+        if self.durability is None or self.max_durability is None:
+            return False
+        self.durability -= int(amount)
+        return self.durability <= 0
 
 
 @dataclass(frozen=True)
@@ -43,6 +84,15 @@ CRAFTING_RECIPES: list[CraftingRecipe] = [
     CraftingRecipe("Oak Planks", "oak_planks", 4, (("oak_log", 1),)),
     CraftingRecipe("Torches", "torch", 4, (("oak_planks", 1), ("coal_ore", 1))),
     CraftingRecipe("Crafting Table", "crafting_table", 1, (("oak_planks", 4),)),
+    CraftingRecipe("Furnace", "furnace", 1, (("cobblestone", 8),)),
+    CraftingRecipe("Storage Chest", "chest", 1, (("oak_planks", 8),)),
+    CraftingRecipe("Wooden Pickaxe", "wood_pickaxe", 1, (("oak_planks", 3), ("oak_log", 1))),
+    CraftingRecipe("Stone Pickaxe", "stone_pickaxe", 1, (("cobblestone", 3), ("oak_planks", 2))),
+    CraftingRecipe("Iron Pickaxe", "iron_pickaxe", 1, (("iron_ingot", 3), ("oak_planks", 2))),
+    CraftingRecipe("Iron Axe", "iron_axe", 1, (("iron_ingot", 3), ("oak_planks", 1))),
+    CraftingRecipe("Iron Sword", "iron_sword", 1, (("iron_ingot", 2), ("oak_planks", 1))),
+    CraftingRecipe("Diamond Pickaxe", "diamond_pickaxe", 1, (("diamond", 3), ("oak_planks", 2))),
+    CraftingRecipe("Diamond Sword", "diamond_sword", 1, (("diamond", 2), ("oak_planks", 1))),
     CraftingRecipe("Stone Bricks", "stone_bricks", 2, (("cobblestone", 2), ("coal_ore", 1))),
     CraftingRecipe("Red Bricks", "bricks", 4, (("dirt", 2), ("cobblestone", 2))),
     CraftingRecipe("Smelt Glass", "glass", 2, (("sand", 2), ("coal_ore", 1))),
@@ -54,10 +104,93 @@ CRAFTING_RECIPES: list[CraftingRecipe] = [
 ]
 
 
+# Interactive Furnace smelting recipes (right-click a placed Furnace block!)
+SMELTING_RECIPES: list[CraftingRecipe] = [
+    CraftingRecipe("Smelt Iron Ingot", "iron_ingot", 2, (("iron_ore", 1), ("coal_ore", 1))),
+    CraftingRecipe("Smelt Gold Ingot", "gold_ingot", 2, (("gold_ore", 1), ("coal_ore", 1))),
+    CraftingRecipe("Refine Diamond", "diamond", 2, (("diamond_ore", 1), ("coal_ore", 1))),
+    CraftingRecipe("Cook Porkchop", "cooked_pork", 2, (("raw_pork", 2), ("coal_ore", 1))),
+    CraftingRecipe("Smelt Glass", "glass", 4, (("sand", 4), ("coal_ore", 1))),
+    CraftingRecipe("Smooth Stone", "stone", 4, (("cobblestone", 4), ("coal_ore", 1))),
+    CraftingRecipe("Make Charcoal", "coal_ore", 2, (("oak_log", 2), ("oak_planks", 1))),
+]
+
+
+def _serialize_slot_list(slots: list[ItemStack | None]) -> list[dict | None]:
+    out: list[dict | None] = []
+    for st in slots:
+        if st is None:
+            out.append(None)
+        else:
+            rec: dict = {"id": st.item_id, "count": int(st.count)}
+            if st.durability is not None and st.max_durability is not None:
+                rec["durability"] = int(st.durability)
+                rec["max_durability"] = int(st.max_durability)
+            out.append(rec)
+    return out
+
+
+def _deserialize_slot_list(data: list[dict | None], capacity: int) -> list[ItemStack | None]:
+    slots: list[ItemStack | None] = [None] * capacity
+    for idx, entry in enumerate(data[:capacity]):
+        if isinstance(entry, dict) and "id" in entry and "count" in entry:
+            iid = str(entry["id"])
+            if not MC_TEXTURES.is_valid_item(iid):
+                continue
+            max_s = MC_TEXTURES.get_max_stack(iid)
+            cnt = max(1, min(max_s, int(entry["count"])))
+            dur = int(entry["durability"]) if "durability" in entry and entry["durability"] is not None else None
+            mdur = int(entry["max_durability"]) if "max_durability" in entry and entry["max_durability"] is not None else None
+            slots[idx] = ItemStack(item_id=iid, count=cnt, durability=dur, max_durability=mdur)
+    return slots
+
+
+class ChestStorage:
+    """Persistent 18-slot Storage Chest attached to a world voxel coordinate `(bx, by, bz)`."""
+
+    def __init__(self, capacity: int = CHEST_SLOTS) -> None:
+        self.capacity: int = int(capacity)
+        self.slots: list[ItemStack | None] = [None] * self.capacity
+
+    def get_slot(self, idx: int) -> ItemStack | None:
+        if 0 <= idx < self.capacity:
+            return self.slots[idx]
+        return None
+
+    def add_item(self, item_id: str, count: int = 1) -> int:
+        if not MC_TEXTURES.is_valid_item(item_id) or count <= 0:
+            return 0
+        max_s = MC_TEXTURES.get_max_stack(item_id)
+        remaining = int(count)
+        if max_s > 1:
+            for st in self.slots:
+                if st is not None and st.item_id == item_id and st.count < max_s:
+                    take = min(max_s - st.count, remaining)
+                    st.count += take
+                    remaining -= take
+                    if remaining <= 0:
+                        return int(count)
+        for idx in range(self.capacity):
+            if self.slots[idx] is None:
+                take = min(max_s, remaining)
+                self.slots[idx] = ItemStack(item_id=item_id, count=take)
+                remaining -= take
+                if remaining <= 0:
+                    return int(count)
+        return int(count) - remaining
+
+    def to_list(self) -> list[dict | None]:
+        return _serialize_slot_list(self.slots)
+
+    def from_list(self, data: list[dict | None]) -> None:
+        self.slots = _deserialize_slot_list(data, self.capacity)
+
+
 class SurvivalInventory:
     """
     27-slot Minecraft-style Survival Inventory (`0..8` Hotbar + `9..26` Backpack)
-    supporting stackable items (up to 64), slot swapping/merging, crafting, and JSON serialization.
+    supporting stackable blocks/food/ingots, durable tools/weapons, slot swapping/merging,
+    crafting, smelting, Chest transfers, and JSON serialization.
     """
 
     def __init__(self) -> None:
@@ -70,6 +203,7 @@ class SurvivalInventory:
     def reset_starter_kit(self) -> None:
         self.clear()
         starter = [
+            # Hotbar (slots 0..8): classic builder + Torch (slot 7) + Stone Pickaxe (slot 8)
             ("grass", 16),
             ("dirt", 16),
             ("cobblestone", 16),
@@ -78,9 +212,11 @@ class SurvivalInventory:
             ("sand", 8),
             ("glass", 8),
             ("torch", 8),
+            ("stone_pickaxe", 1),
+            # Backpack (slots 9..26): food, fuel, ores, and lamps for immediate exploration & crafting!
+            ("apple", 4),
             ("glowstone", 4),
-            # Helpful backpack crafting starters
-            ("coal_ore", 6),
+            ("coal_ore", 8),
             ("iron_ore", 4),
             ("gold_ore", 2),
             ("diamond_ore", 4),
@@ -99,22 +235,24 @@ class SurvivalInventory:
 
     def add_item(self, item_id: str, count: int = 1) -> int:
         """Add up to `count` items, stacking into existing matching slots first. Returns amount actually added."""
-        if MC_TEXTURES.id_to_material(item_id) is None or count <= 0:
+        if not MC_TEXTURES.is_valid_item(item_id) or count <= 0:
             return 0
+        max_s = MC_TEXTURES.get_max_stack(item_id)
         remaining = int(count)
-        # 1. Fill existing matching stacks
-        for st in self.slots:
-            if st is not None and st.item_id == item_id and st.count < MAX_STACK_SIZE:
-                space = MAX_STACK_SIZE - st.count
-                take = min(space, remaining)
-                st.count += take
-                remaining -= take
-                if remaining <= 0:
-                    return int(count)
+        # 1. Fill existing matching stacks (stackable items only)
+        if max_s > 1:
+            for st in self.slots:
+                if st is not None and st.item_id == item_id and st.count < max_s:
+                    space = max_s - st.count
+                    take = min(space, remaining)
+                    st.count += take
+                    remaining -= take
+                    if remaining <= 0:
+                        return int(count)
         # 2. Fill empty slots (hotbar 0..8 first, then backpack 9..26)
         for idx in range(TOTAL_SLOTS):
             if self.slots[idx] is None:
-                take = min(MAX_STACK_SIZE, remaining)
+                take = min(max_s, remaining)
                 self.slots[idx] = ItemStack(item_id=item_id, count=take)
                 remaining -= take
                 if remaining <= 0:
@@ -131,6 +269,18 @@ class SurvivalInventory:
         if st.count <= 0:
             self.slots[idx] = None
         return True
+
+    def damage_slot_tool(self, idx: int, amount: int = 1) -> bool:
+        """Damage tool durability in slot `idx`. Clears slot and returns True if the tool broke."""
+        if not (0 <= idx < TOTAL_SLOTS):
+            return False
+        st = self.slots[idx]
+        if st is None or not st.is_tool:
+            return False
+        if st.damage_tool(amount):
+            self.slots[idx] = None
+            return True
+        return False
 
     def remove_item(self, item_id: str, count: int) -> bool:
         if self.count_item(item_id) < count:
@@ -155,9 +305,8 @@ class SurvivalInventory:
             return
         a = self.slots[idx_a]
         b = self.slots[idx_b]
-        # Merge stacks if same item type
-        if a is not None and b is not None and a.item_id == b.item_id and b.count < MAX_STACK_SIZE:
-            space = MAX_STACK_SIZE - b.count
+        if a is not None and b is not None and a.item_id == b.item_id and a.max_stack > 1 and b.count < b.max_stack:
+            space = b.max_stack - b.count
             move = min(space, a.count)
             b.count += move
             a.count -= move
@@ -166,15 +315,38 @@ class SurvivalInventory:
             return
         self.slots[idx_a], self.slots[idx_b] = b, a
 
+    @staticmethod
+    def swap_between(
+        slots_a: list[ItemStack | None],
+        idx_a: int,
+        slots_b: list[ItemStack | None],
+        idx_b: int,
+    ) -> None:
+        """Swap or stack-merge between any two slot containers (e.g. Player Inventory <-> Chest)."""
+        if slots_a is slots_b and idx_a == idx_b:
+            return
+        if not (0 <= idx_a < len(slots_a) and 0 <= idx_b < len(slots_b)):
+            return
+        a = slots_a[idx_a]
+        b = slots_b[idx_b]
+        if a is not None and b is not None and a.item_id == b.item_id and a.max_stack > 1 and b.count < b.max_stack:
+            move = min(b.max_stack - b.count, a.count)
+            b.count += move
+            a.count -= move
+            if a.count <= 0:
+                slots_a[idx_a] = None
+            return
+        slots_a[idx_a], slots_b[idx_b] = b, a
+
     def can_craft(self, recipe: CraftingRecipe) -> bool:
         return all(self.count_item(iid) >= need for iid, need in recipe.ingredients)
 
     def craft(self, recipe: CraftingRecipe) -> bool:
         if not self.can_craft(recipe):
             return False
-        # Verify space exists (note: consuming ingredients may also free a slot, so check conservatively)
+        out_max = MC_TEXTURES.get_max_stack(recipe.output_id)
         has_space = any(
-            st is None or (st.item_id == recipe.output_id and st.count + recipe.output_count <= MAX_STACK_SIZE)
+            st is None or (out_max > 1 and st.item_id == recipe.output_id and st.count + recipe.output_count <= out_max)
             for st in self.slots
         )
         if not has_space:
@@ -185,26 +357,17 @@ class SurvivalInventory:
         return True
 
     def to_list(self) -> list[dict | None]:
-        return [
-            {"id": st.item_id, "count": int(st.count)} if st is not None else None
-            for st in self.slots
-        ]
+        return _serialize_slot_list(self.slots)
 
     def from_list(self, data: list[dict | None]) -> None:
-        self.clear()
-        for idx, entry in enumerate(data[:TOTAL_SLOTS]):
-            if isinstance(entry, dict) and "id" in entry and "count" in entry:
-                iid = str(entry["id"])
-                cnt = max(1, min(MAX_STACK_SIZE, int(entry["count"])))
-                if MC_TEXTURES.id_to_material(iid) is not None:
-                    self.slots[idx] = ItemStack(item_id=iid, count=cnt)
+        self.slots = _deserialize_slot_list(data, TOTAL_SLOTS)
 
 
 @dataclass
 class DroppedItem3D:
     """
-    A real 3D spinning, bobbing, gravity-affected textured mini-block spawned when mining a voxel.
-    Magnetically pulled into the player when within pickup range!
+    A real 3D spinning, bobbing, gravity-affected textured mini-block or 3D item card
+    spawned when mining voxels or defeating mobs. Magnetically pulled into the player!
     """
 
     item_id: str
@@ -222,17 +385,39 @@ class DroppedItem3D:
     @classmethod
     def spawn(cls, item_id: str, x: float, y: float, z: float) -> DroppedItem3D | None:
         mat = MC_TEXTURES.id_to_material(item_id)
-        if mat is None:
+        if mat is not None:
+            if mat is MC_TEXTURES.TORCH:
+                mesh = Primitives.textured_box(
+                    0.10, 0.36, 0.10,
+                    side_texture=MC_TEXTURES.tex_torch_side,
+                    top_texture=MC_TEXTURES.tex_torch_top,
+                    bottom_texture=MC_TEXTURES.tex_oak_planks,
+                    position=(x, y, z),
+                )
+            else:
+                mesh = Primitives.textured_cube(
+                    size=0.28,
+                    top_texture=mat.top_texture,
+                    side_texture=mat.side_texture,
+                    bottom_texture=mat.bottom_texture,
+                    color=mat.top,
+                    position=(x, y, z),
+                    alpha=mat.alpha,
+                )
+        elif item_id in MC_TEXTURES.ITEM_TEXTURES:
+            tex = MC_TEXTURES.ITEM_TEXTURES[item_id]
+            mesh = Primitives.textured_box(
+                0.34, 0.34, 0.05,
+                front_texture=tex,
+                back_texture=tex,
+                side_texture=tex,
+                top_texture=tex,
+                bottom_texture=tex,
+                position=(x, y, z),
+            )
+        else:
             return None
-        mesh = Primitives.textured_cube(
-            size=0.28,
-            top_texture=mat.top_texture,
-            side_texture=mat.side_texture,
-            bottom_texture=mat.bottom_texture,
-            color=mat.top,
-            position=(x, y, z),
-            alpha=mat.alpha,
-        )
+
         ang = random.uniform(0.0, math.tau)
         spd = random.uniform(0.8, 1.8)
         return cls(
@@ -256,12 +441,10 @@ class DroppedItem3D:
             return False
         self.age += dt
 
-        # Gravity + horizontal drag
         self.vy = max(-14.0, self.vy - 15.0 * dt)
         self.vx *= max(0.0, 1.0 - 4.5 * dt)
         self.vz *= max(0.0, 1.0 - 4.5 * dt)
 
-        # Magnetic pull toward player once item is at least 0.22s old (so player sees it pop out!)
         px, py, pz = player_pos
         dx = px - self.x
         dy = (py + 0.1) - self.y
@@ -278,7 +461,6 @@ class DroppedItem3D:
             self.vy += (dy / dist) * pull * dt * 5.0
             self.vz += (dz / dist) * pull * dt * 5.0
 
-        # Move & collide gently with solid voxel blocks
         nx = self.x + self.vx * dt
         if not world.is_solid(math.floor(nx), math.floor(self.y), math.floor(self.z)):
             self.x = nx
@@ -299,7 +481,6 @@ class DroppedItem3D:
         else:
             self.y = ny
 
-        # Spin & gentle sinusoidal floating bob above resting height
         self.mesh.transform.rotation_y = (self.mesh.transform.rotation_y + 2.4 * dt) % math.tau
         bob_offset = math.sin(self.age * 3.8 + self.bob_phase) * 0.08
         self.mesh.transform.position = (self.x, self.y + bob_offset, self.z)

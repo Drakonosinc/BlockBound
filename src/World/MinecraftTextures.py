@@ -576,6 +576,262 @@ def _make_zombie_pants() -> Texture2D:
     return Texture2D(_make_noise_rgb((54, 52, 118), spread=10, seed=208))
 
 
+def _make_furnace_top() -> Texture2D:
+    arr = _make_noise_rgb((124, 124, 128), spread=12, seed=221)
+    arr[0:2, :] = (76, 76, 80)
+    arr[14:16, :] = (76, 76, 80)
+    arr[:, 0:2] = (76, 76, 80)
+    arr[:, 14:16] = (76, 76, 80)
+    arr[2:14, 7:9] = (98, 98, 102)
+    return Texture2D(arr)
+
+
+def _make_furnace_side() -> Texture2D:
+    arr = _make_noise_rgb((118, 118, 122), spread=14, seed=222)
+    arr[0:2, :] = (72, 72, 76)
+    arr[14:16, :] = (64, 64, 68)
+    arr[8, :] = (82, 82, 86)
+    return Texture2D(arr)
+
+
+def _make_furnace_front() -> Texture2D:
+    arr = _make_noise_rgb((122, 122, 126), spread=12, seed=223)
+    # Stone frame
+    arr[0:2, :] = (76, 76, 80)
+    arr[14:16, :] = (68, 68, 72)
+    arr[:, 0:2] = (76, 76, 80)
+    arr[:, 14:16] = (76, 76, 80)
+    # Upper oven vent arch
+    arr[3:8, 3:13] = (26, 24, 28)
+    arr[3, 3] = (108, 108, 112)
+    arr[3, 12] = (108, 108, 112)
+    # Lower glowing firebox with warm embers
+    arr[10:14, 3:13] = (32, 22, 20)
+    arr[12:14, 4:12] = (224, 92, 24)
+    arr[11:13, 5:11] = (255, 178, 42)
+    arr[12, 6:10] = (255, 238, 138)
+    return Texture2D(arr)
+
+
+def _make_chest_top() -> Texture2D:
+    arr = _make_noise_rgb((172, 122, 54), spread=10, seed=224)
+    arr[0:2, :] = (46, 36, 26)
+    arr[14:16, :] = (46, 36, 26)
+    arr[:, 0:2] = (46, 36, 26)
+    arr[:, 14:16] = (46, 36, 26)
+    for row in (5, 10):
+        arr[row, 2:14] = (118, 82, 34)
+    return Texture2D(arr)
+
+
+def _make_chest_side() -> Texture2D:
+    arr = _make_noise_rgb((166, 116, 48), spread=10, seed=225)
+    arr[0:2, :] = (44, 34, 24)
+    arr[14:16, :] = (44, 34, 24)
+    arr[:, 0:2] = (44, 34, 24)
+    arr[:, 14:16] = (44, 34, 24)
+    arr[5:7, :] = (36, 28, 22)  # lid seam
+    return Texture2D(arr)
+
+
+def _make_chest_front() -> Texture2D:
+    arr = _make_chest_side().rgb.copy()
+    # Classic Minecraft silver metallic chest lock clasp!
+    arr[4:9, 6:10] = (54, 54, 62)
+    arr[5:8, 7:9] = (218, 222, 232)
+    arr[5, 7] = (248, 250, 255)
+    return Texture2D(arr)
+
+
+def _draw_pixel_sprite(grid: list[str], palette: dict[str, tuple[int, int, int]]) -> np.ndarray:
+    """Convert a 16x16 ASCII pixel-art sprite template into an RGBA `(16, 16, 4)` array."""
+    arr = np.zeros((16, 16, 4), dtype=np.uint8)
+    for y, row in enumerate(grid[:16]):
+        for x, ch in enumerate(row[:16]):
+            col = palette.get(ch)
+            if col is not None:
+                arr[y, x] = (col[0], col[1], col[2], 255)
+    return arr
+
+
+_PICKAXE_GRID = [
+    "................",
+    "......OOOO......",
+    "....OOHHHHOO....",
+    "...OHHMMMMHHO...",
+    "...OOMMMMMOMO...",
+    "....OOOO.OSMO...",
+    "........OSOMO...",
+    ".......OSOOHO...",
+    "......OSOO.OO...",
+    ".....OSOO.......",
+    "....OSOO........",
+    "...OSOO.........",
+    "..OSOO..........",
+    ".OSOO...........",
+    ".OOO............",
+    "................",
+]
+
+_AXE_GRID = [
+    "................",
+    ".......OOOO.....",
+    ".....OOHHHHO....",
+    "....OHHMMMMO....",
+    "....OMMMMMMHO...",
+    "....OOMMMMSMO...",
+    ".....OO..OSOO...",
+    "........OSOO....",
+    ".......OSOO.....",
+    "......OSOO......",
+    ".....OSOO.......",
+    "....OSOO........",
+    "...OSOO.........",
+    "..OSOO..........",
+    ".OOOO...........",
+    "................",
+]
+
+_SWORD_GRID = [
+    "................",
+    "............OOO.",
+    "...........OHMO.",
+    "..........OHMMO.",
+    ".........OHMMO..",
+    "........OHMMO...",
+    ".......OHMMO....",
+    "......OHMMO.....",
+    "...OOOHMMO......",
+    "...OGGMMO.......",
+    "....OGGO........",
+    "...OSOGGO.......",
+    "..OSOO.OO.......",
+    ".OSOO...........",
+    ".OOO............",
+    "................",
+]
+
+_INGOT_GRID = [
+    "................",
+    "................",
+    "................",
+    "......OOOOOO....",
+    "....OOHHHHHHO...",
+    "...OHHMMMMMMHO..",
+    "..OHMMMMMMMMMHO.",
+    "..OMMMDDDDMMMOO.",
+    "..OMDDDDDDDDMO..",
+    "..ODDDDDDDDDO...",
+    "...OOOOOOOOO....",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+]
+
+_DIAMOND_GRID = [
+    "................",
+    "................",
+    ".....OOOOOO.....",
+    "....OHHHHHHO....",
+    "...OHHMMMMMHO...",
+    "..OHMMHHHHMMHO..",
+    "..OMMHMMMMMMMO..",
+    "..OMMMMMMMMMMO..",
+    "...OMMMDDDDMO...",
+    "....OMDDDDMO....",
+    ".....OMDDMO.....",
+    "......OMMO......",
+    ".......OO.......",
+    "................",
+    "................",
+    "................",
+]
+
+_APPLE_GRID = [
+    "................",
+    "........OO......",
+    ".......OSO.OO...",
+    "........OOGGO...",
+    "....OOOOO.OO....",
+    "...ORRRRROOO....",
+    "..ORHHRRRRRRO...",
+    "..ORHHRRRRRRO...",
+    "..ORRRRRRRDRO...",
+    "..ORRRRRRRDRO...",
+    "..ORRRRRRDDRO...",
+    "...ORRRRRDRO....",
+    "....ORRRDRO.....",
+    ".....OOOOO......",
+    "................",
+    "................",
+]
+
+_PORK_GRID = [
+    "................",
+    "................",
+    ".....OOOOOO.....",
+    "...OOFMMMMMOO...",
+    "..OFFMMMMMMFFO..",
+    "..OFMMHHHMMFFO..",
+    "..OFMMMMMMMDFO..",
+    "..OMMMMMMMDMFO..",
+    "...OMMMMMDDMO...",
+    "....OMMMDDMO....",
+    ".....OODDOO.....",
+    ".......OO.......",
+    "................",
+    "................",
+    "................",
+    "................",
+]
+
+
+def _build_item_sprites() -> dict[str, np.ndarray]:
+    stick = {"O": (28, 20, 14), "S": (146, 106, 56)}
+    return {
+        "wood_pickaxe": _draw_pixel_sprite(_PICKAXE_GRID, {**stick, "H": (192, 152, 92), "M": (154, 114, 62)}),
+        "stone_pickaxe": _draw_pixel_sprite(_PICKAXE_GRID, {**stick, "H": (176, 178, 184), "M": (126, 128, 134)}),
+        "iron_pickaxe": _draw_pixel_sprite(_PICKAXE_GRID, {**stick, "H": (244, 248, 255), "M": (196, 202, 212)}),
+        "diamond_pickaxe": _draw_pixel_sprite(_PICKAXE_GRID, {**stick, "H": (172, 252, 255), "M": (62, 218, 228)}),
+        "iron_axe": _draw_pixel_sprite(_AXE_GRID, {**stick, "H": (244, 248, 255), "M": (196, 202, 212)}),
+        "iron_sword": _draw_pixel_sprite(_SWORD_GRID, {**stick, "H": (246, 250, 255), "M": (196, 202, 212), "G": (118, 122, 134)}),
+        "diamond_sword": _draw_pixel_sprite(_SWORD_GRID, {**stick, "H": (182, 254, 255), "M": (62, 218, 228), "G": (42, 148, 162)}),
+        "iron_ingot": _draw_pixel_sprite(_INGOT_GRID, {"O": (44, 46, 52), "H": (248, 250, 255), "M": (208, 212, 220), "D": (148, 152, 162)}),
+        "gold_ingot": _draw_pixel_sprite(_INGOT_GRID, {"O": (72, 50, 12), "H": (255, 246, 158), "M": (244, 200, 54), "D": (190, 140, 22)}),
+        "diamond": _draw_pixel_sprite(_DIAMOND_GRID, {"O": (20, 74, 86), "H": (214, 255, 255), "M": (76, 228, 238), "D": (38, 164, 180)}),
+        "apple": _draw_pixel_sprite(_APPLE_GRID, {"O": (46, 14, 16), "S": (126, 86, 44), "G": (72, 174, 54), "R": (222, 34, 38), "H": (255, 132, 132), "D": (154, 20, 24)}),
+        "raw_pork": _draw_pixel_sprite(_PORK_GRID, {"O": (94, 42, 46), "F": (252, 216, 216), "M": (236, 138, 142), "H": (250, 178, 180), "D": (188, 92, 98)}),
+        "cooked_pork": _draw_pixel_sprite(_PORK_GRID, {"O": (52, 26, 12), "F": (232, 188, 128), "M": (176, 108, 56), "H": (208, 142, 82), "D": (122, 68, 32)}),
+    }
+
+
+ITEM_DEFS: dict[str, dict] = {
+    "wood_pickaxe": {"name": "Wooden Pickaxe", "kind": "tool", "tool_type": "pickaxe", "speed": 2.2, "damage": 4.0, "durability": 60, "max_stack": 1},
+    "stone_pickaxe": {"name": "Stone Pickaxe", "kind": "tool", "tool_type": "pickaxe", "speed": 3.5, "damage": 4.5, "durability": 132, "max_stack": 1},
+    "iron_pickaxe": {"name": "Iron Pickaxe", "kind": "tool", "tool_type": "pickaxe", "speed": 5.2, "damage": 5.0, "durability": 250, "max_stack": 1},
+    "diamond_pickaxe": {"name": "Diamond Pickaxe", "kind": "tool", "tool_type": "pickaxe", "speed": 7.5, "damage": 5.5, "durability": 800, "max_stack": 1},
+    "iron_axe": {"name": "Iron Axe", "kind": "tool", "tool_type": "axe", "speed": 4.8, "damage": 6.5, "durability": 250, "max_stack": 1},
+    "iron_sword": {"name": "Iron Sword", "kind": "weapon", "tool_type": "sword", "speed": 1.2, "damage": 7.5, "durability": 250, "max_stack": 1},
+    "diamond_sword": {"name": "Diamond Sword", "kind": "weapon", "tool_type": "sword", "speed": 1.3, "damage": 10.0, "durability": 800, "max_stack": 1},
+    "iron_ingot": {"name": "Iron Ingot", "kind": "material", "max_stack": 64},
+    "gold_ingot": {"name": "Gold Ingot", "kind": "material", "max_stack": 64},
+    "diamond": {"name": "Diamond", "kind": "material", "max_stack": 64},
+    "apple": {"name": "Red Apple", "kind": "food", "hunger": 4.0, "heal": 2.0, "max_stack": 64},
+    "raw_pork": {"name": "Raw Porkchop", "kind": "food", "hunger": 3.0, "heal": 1.0, "max_stack": 64},
+    "cooked_pork": {"name": "Cooked Porkchop", "kind": "food", "hunger": 8.0, "heal": 5.0, "max_stack": 64},
+}
+
+
+_PICKAXE_TARGETS = {
+    "stone", "cobblestone", "stone_bricks", "bricks", "coal_ore", "iron_ore",
+    "gold_ore", "diamond_ore", "iron_block", "gold_block", "diamond_block",
+    "sandstone", "netherrack", "furnace",
+}
+_AXE_TARGETS = {"oak_log", "spruce_log", "oak_planks", "crafting_table", "bookshelf", "chest"}
+
+
 class MinecraftTexturePack:
     """
     Procedural 16x16 authentic Minecraft-style pixel-art texture & VoxelMaterial registry.
@@ -619,6 +875,12 @@ class MinecraftTexturePack:
         self._last_anim_frame: int = -1
         self.tex_crafting_top = _make_crafting_top()
         self.tex_crafting_side = _make_crafting_side(self.tex_oak_planks.rgb)
+        self.tex_furnace_top = _make_furnace_top()
+        self.tex_furnace_side = _make_furnace_side()
+        self.tex_furnace_front = _make_furnace_front()
+        self.tex_chest_top = _make_chest_top()
+        self.tex_chest_side = _make_chest_side()
+        self.tex_chest_front = _make_chest_front()
         self.tex_bricks = _make_bricks()
         self.tex_stone_bricks = _make_stone_bricks()
         self.tex_bookshelf_side = _make_bookshelf_side(self.tex_oak_planks.rgb)
@@ -626,6 +888,9 @@ class MinecraftTexturePack:
         self.tex_gold_block = _make_metal_block((242, 200, 56), (255, 244, 150), (176, 132, 24), seed=127)
         self.tex_diamond_block = _make_metal_block((90, 226, 232), (206, 252, 255), (42, 152, 168), seed=126)
         self.CRACK_TEXTURES: list[Texture2D] = _make_crack_stages()
+        self.ITEM_DEFS: dict[str, dict] = ITEM_DEFS
+        self.ITEM_SPRITES: dict[str, np.ndarray] = _build_item_sprites()
+        self.ITEM_TEXTURES: dict[str, Texture2D] = {k: Texture2D(v) for k, v in self.ITEM_SPRITES.items()}
 
         # Phase 3 Mob Textures (16x16 authentic blocky mobs!)
         self.tex_sheep_wool = self.tex_wool
@@ -842,6 +1107,19 @@ class MinecraftTexturePack:
             emissive=0.72,
             name="Torch",
         )
+        self.FURNACE = VoxelMaterial(
+            top_texture=self.tex_furnace_top,
+            side_texture=self.tex_furnace_front,
+            bottom_texture=self.tex_furnace_top,
+            emissive=0.22,
+            name="Furnace",
+        )
+        self.CHEST = VoxelMaterial(
+            top_texture=self.tex_chest_top,
+            side_texture=self.tex_chest_front,
+            bottom_texture=self.tex_chest_top,
+            name="Storage Chest",
+        )
 
         # Canonical string ID registry for inventory, crafting, drops, and world save/load!
         self.MATERIALS_BY_ID: dict[str, VoxelMaterial] = {
@@ -871,6 +1149,8 @@ class MinecraftTexturePack:
             "netherrack": self.NETHERRACK,
             "lava": self.LAVA,
             "crafting_table": self.CRAFTING_TABLE,
+            "furnace": self.FURNACE,
+            "chest": self.CHEST,
             "bricks": self.BRICKS,
             "stone_bricks": self.STONE_BRICKS,
             "bookshelf": self.BOOKSHELF,
@@ -897,11 +1177,13 @@ class MinecraftTexturePack:
             "bookshelf": 0.55,
             "oak_planks": 0.62,
             "crafting_table": 0.65,
+            "chest": 0.72,
             "oak_log": 0.72,
             "spruce_log": 0.72,
             "sandstone": 0.75,
             "stone": 0.90,
             "cobblestone": 0.95,
+            "furnace": 1.05,
             "stone_bricks": 0.95,
             "bricks": 1.00,
             "coal_ore": 1.00,
@@ -925,6 +1207,49 @@ class MinecraftTexturePack:
         }
 
         self._iso_cache: dict[tuple[int, int], pygame.Surface] = {}
+        self._item_icon_cache: dict[tuple[str, int], pygame.Surface] = {}
+
+    def is_valid_item(self, item_id: str) -> bool:
+        return (item_id in self.MATERIALS_BY_ID) or (item_id in self.ITEM_DEFS)
+
+    def get_item_meta(self, item_id: str) -> dict | None:
+        return self.ITEM_DEFS.get(str(item_id))
+
+    def get_max_stack(self, item_id: str) -> int:
+        meta = self.ITEM_DEFS.get(str(item_id))
+        return int(meta.get("max_stack", 64)) if meta is not None else 64
+
+    def get_max_durability(self, item_id: str) -> int | None:
+        meta = self.ITEM_DEFS.get(str(item_id))
+        if meta is not None and "durability" in meta:
+            return int(meta["durability"])
+        return None
+
+    def get_mining_multiplier(self, held_item_id: str | None, target_mat: VoxelMaterial | tuple | None) -> float:
+        """Return authentic Minecraft tool mining speed multiplier for `(held_item_id, target_mat)`."""
+        if not held_item_id or not isinstance(target_mat, VoxelMaterial):
+            return 1.0
+        meta = self.ITEM_DEFS.get(str(held_item_id))
+        if meta is None:
+            return 1.0
+        tool_type = meta.get("tool_type")
+        bid = self.ID_BY_MATERIAL.get(target_mat, "")
+        if tool_type == "pickaxe" and bid in _PICKAXE_TARGETS:
+            return float(meta.get("speed", 1.0))
+        if tool_type == "axe" and bid in _AXE_TARGETS:
+            return float(meta.get("speed", 1.0))
+        if tool_type in ("pickaxe", "axe", "sword"):
+            return 1.25
+        return 1.0
+
+    def get_attack_damage(self, held_item_id: str | None) -> float:
+        """Return melee strike damage for held item (`4.0` bare hand up to `10.0` Diamond Sword)."""
+        if not held_item_id:
+            return 4.0
+        meta = self.ITEM_DEFS.get(str(held_item_id))
+        if meta is not None and "damage" in meta:
+            return float(meta["damage"])
+        return 4.0
 
     def id_to_material(self, block_id: str) -> VoxelMaterial | None:
         return self.MATERIALS_BY_ID.get(str(block_id))
@@ -951,8 +1276,40 @@ class MinecraftTexturePack:
         return bid
 
     def get_display_name(self, block_id: str) -> str:
+        meta = self.ITEM_DEFS.get(block_id)
+        if meta is not None:
+            return str(meta["name"])
         mat = self.MATERIALS_BY_ID.get(block_id)
         return mat.name if mat is not None and mat.name else block_id.replace("_", " ").title()
+
+    def render_item_icon(self, item_id: str, size: int = 38) -> pygame.Surface:
+        """Render either an isometric 3D block icon OR a razor-sharp 16x16 pixel-art tool/food/ingot sprite."""
+        mat = self.MATERIALS_BY_ID.get(item_id)
+        if mat is not None:
+            return self.render_isometric_icon(mat, size=size)
+
+        key = (str(item_id), int(size))
+        cached = self._item_icon_cache.get(key)
+        if cached is not None:
+            return cached
+
+        s = max(16, int(size))
+        sprite = self.ITEM_SPRITES.get(item_id)
+        if sprite is None:
+            surf = pygame.Surface((s, s), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (180, 180, 190), (4, 4, s - 8, s - 8), border_radius=4)
+            self._item_icon_cache[key] = surf
+            return surf
+
+        raw = pygame.Surface((16, 16), pygame.SRCALPHA)
+        for y in range(16):
+            for x in range(16):
+                a = int(sprite[y, x, 3])
+                if a > 0:
+                    raw.set_at((x, y), (int(sprite[y, x, 0]), int(sprite[y, x, 1]), int(sprite[y, x, 2]), a))
+        surf = pygame.transform.scale(raw, (s, s))
+        self._item_icon_cache[key] = surf
+        return surf
 
     def animate_liquids(self, atlas, elapsed: float) -> bool:
         """Update Water & Lava textures in-place inside `atlas` at ~6 Hz (zero chunk rebuilds!)."""

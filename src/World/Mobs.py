@@ -211,7 +211,7 @@ class Mob3D:
             return "wool"
         if self.species == "zombie":
             return "iron_ore" if self.rng.random() < 0.45 else "coal_ore"
-        return "wool"
+        return "raw_pork"
 
     def _sync_part_transforms(self) -> None:
         if not self.alive:

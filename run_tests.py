@@ -388,6 +388,132 @@ class TestPyForgeCraft3D(unittest.TestCase):
         self.game._player_hurt_timer = 0.15
         self.game.render_frame()
 
+    def test_13_phase4_tools_durability_food_furnace_chest_and_save_v3(self) -> None:
+        import tempfile
+        from World import CRAFTING_RECIPES, SMELTING_RECIPES, SurvivalInventory
+
+        inv = self.game.inventory
+        # 1. Verify Stone Pickaxe (starter slot 8) speeds up mining & wears durability (and breaks at 0!)
+        pick = inv.get_slot(8)
+        self.assertIsNotNone(pick)
+        self.assertEqual(pick.item_id, "stone_pickaxe")
+        self.assertTrue(pick.is_tool)
+        start_dur = pick.durability
+        self.assertGreater(MC_TEXTURES.get_mining_multiplier("stone_pickaxe", MC_TEXTURES.COBBLESTONE), 2.0)
+        self.assertAlmostEqual(MC_TEXTURES.get_mining_multiplier("grass", MC_TEXTURES.COBBLESTONE), 1.0, places=2)
+
+        bx, by, bz = 6, 15, 8
+        for zc in (5, 6, 7):
+            self.game.world.remove_block(bx, by, zc)
+        self.game.world.set_block(bx, by, bz, MC_TEXTURES.COBBLESTONE)
+        self.game.body.position = (6.5, 15.0, 5.5)
+        self.game.camera.position = (6.5, 15.5, 5.5)
+        self.game.camera.look_at((6.5, 15.5, 8.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.game.selected_slot = 8
+        self.assertTrue(self.game.break_targeted_block())
+        self.assertEqual(inv.get_slot(8).durability, start_dur - 1)
+
+        # 2. Place Furnace -> emits warm dynamic PointLight -> right-click opens Furnace modal -> Smelt Iron, Diamond, Cooked Pork!
+        smelt_by_name = {r.name: r for r in SMELTING_RECIPES}
+        craft_by_name = {r.name: r for r in CRAFTING_RECIPES}
+        inv.add_item("raw_pork", 2)
+        self.assertTrue(inv.craft(craft_by_name["Furnace"]))
+        self.assertTrue(inv.craft(craft_by_name["Storage Chest"]))
+        self.assertTrue(inv.craft(smelt_by_name["Smelt Iron Ingot"]))
+        self.assertTrue(inv.craft(smelt_by_name["Refine Diamond"]))
+        self.assertTrue(inv.craft(smelt_by_name["Cook Porkchop"]))
+        self.assertGreaterEqual(inv.count_item("iron_ingot"), 2)
+        self.assertGreaterEqual(inv.count_item("diamond"), 2)
+        self.assertGreaterEqual(inv.count_item("cooked_pork"), 2)
+        self.assertTrue(inv.craft(craft_by_name["Diamond Sword"]))
+
+        self.game.world.set_block(bx, by, bz, MC_TEXTURES.FURNACE)
+        self.game._refresh_dynamic_lights(0.5, force_scan=True)
+        self.assertGreater(len(self.game.renderer.dynamic_lights), 0)
+
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.assertFalse(self.game.place_targeted_block())
+        self.assertTrue(self.game.inventory_open)
+        self.assertEqual(self.game.active_modal, "furnace")
+        self.game.render_frame()
+        self.game.close_modal()
+        self.assertFalse(self.game.inventory_open)
+
+        # 3. Diamond Sword melee combat (10.0 damage -> 2-shots 14-HP Zombie!) + Pig drops Raw Pork
+        ds_slot = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == "diamond_sword")
+        inv.swap_slots(ds_slot, 0)
+        self.game.selected_slot = 0
+        self.game.mob_manager.clear()
+        zombie = self.game.mob_manager.spawn_mob("zombie", (6.5, 15.2, 7.4), self.game.scene)
+        self.game.camera.position = (6.5, 16.0, 5.5)
+        self.game.camera.look_at((6.5, 16.0, 7.4))
+        self.game.current_hit = None
+        self.assertTrue(self.game.attack_targeted_mob())
+        self.assertTrue(zombie.alive)
+        self.assertTrue(self.game.attack_targeted_mob())
+        self.assertFalse(zombie.alive)
+
+        pig = self.game.mob_manager.spawn_mob("pig", (6.5, 15.2, 7.4), self.game.scene)
+        self.assertEqual(pig.drop_item_id(), "raw_pork")
+
+        # 4. Eating Cooked Porkchop restores Hunger & Hearts!
+        pork_slot = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == "cooked_pork")
+        inv.swap_slots(pork_slot, 1)
+        self.game.selected_slot = 1
+        self.game.player_hunger = 8.0
+        self.game.player_hp = 13.0
+        before_pork = inv.get_slot(1).count
+        self.assertTrue(self.game.try_eat_held_food())
+        self.assertEqual(inv.get_slot(1).count, before_pork - 1)
+        self.assertGreaterEqual(self.game.player_hunger, 15.5)
+        self.assertGreaterEqual(self.game.player_hp, 16.5)
+
+        # 5. Storage Chest interaction + Save/Load v3 roundtrip (Chest items, HP, Hunger, Tool durability!)
+        chest_pos = (bx, by, bz)
+        self.game.world.set_block(*chest_pos, MC_TEXTURES.CHEST)
+        self.game.camera.position = (6.5, 15.5, 5.5)
+        self.game.camera.look_at((6.5, 15.5, 8.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.assertFalse(self.game.place_targeted_block())
+        self.assertEqual(self.game.active_modal, "chest")
+        chest_store = self.game.chests[chest_pos]
+        SurvivalInventory.swap_between(inv.slots, 0, chest_store.slots, 0)  # Store damaged Diamond Sword in Chest slot 0!
+        self.assertEqual(chest_store.get_slot(0).item_id, "diamond_sword")
+        sword_dur_saved = chest_store.get_slot(0).durability
+        self.game.render_frame()
+        self.game.close_modal()
+
+        # Render paginated Inventory pages 0, 1, 2 + HUD with Hunger Drumsticks & Durability bar
+        for pg in range(3):
+            self.game._craft_page = pg
+            self.game.open_modal("inventory")
+            self.game.render_frame()
+        self.game.close_modal()
+        self.game.selected_slot = 8
+        self.game._play_surface_footstep(False)
+        self.game._play_surface_footstep(True)
+        self.game.sync_ambient_audio(True)
+        self.game.sync_ambient_audio(False)
+        self.game.render_frame()
+
+        self.game.player_hp = 15.0
+        self.game.player_hunger = 12.0
+        with tempfile.TemporaryDirectory() as tmpdir:
+            save_path = os.path.join(tmpdir, "phase4_v3_save.json")
+            self.assertTrue(self.game.save_world_action(path=save_path))
+            self.game.reset_world(regenerate=True)
+            self.assertEqual(len(self.game.chests), 0)
+            self.assertTrue(self.game.load_world_action(path=save_path))
+            self.assertIn(chest_pos, self.game.chests)
+            restored_sword = self.game.chests[chest_pos].get_slot(0)
+            self.assertIsNotNone(restored_sword)
+            self.assertEqual(restored_sword.item_id, "diamond_sword")
+            self.assertEqual(restored_sword.durability, sword_dur_saved)
+            self.assertAlmostEqual(self.game.player_hp, 15.0, places=1)
+            self.assertAlmostEqual(self.game.player_hunger, 12.0, places=1)
+            self.assertEqual(self.game.inventory.get_slot(8).durability, start_dur - 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

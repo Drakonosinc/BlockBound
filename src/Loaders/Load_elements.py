@@ -52,6 +52,125 @@ def _synthesize_tone(
         return _SilentSound()
 
 
+def _array_to_sound(mono_float: np.ndarray):
+    """Convert a normalized float32 mono waveform `[-1, 1]` into a pygame Sound (or silent fallback)."""
+    try:
+        mono = np.clip(mono_float * 32767.0, -32767.0, 32767.0).astype(np.int16)
+        mixer_init = pygame.mixer.get_init()
+        if mixer_init and mixer_init[2] == 2:
+            return pygame.sndarray.make_sound(np.column_stack((mono, mono)))
+        return pygame.sndarray.make_sound(mono)
+    except Exception:
+        return _SilentSound()
+
+
+def _lowpass_smooth(arr: np.ndarray, taps: int = 7) -> np.ndarray:
+    """Fast boxcar smoothing kernel for warm, non-harsh procedural noise textures."""
+    k = max(1, int(taps))
+    if k <= 1 or len(arr) <= k:
+        return arr
+    kernel = np.ones(k, dtype=np.float32) / float(k)
+    return np.convolve(arr, kernel, mode="same").astype(np.float32)
+
+
+def _synthesize_fx(kind: str, sample_rate: int = 22050):
+    """Synthesize natural Minecraft-style surface footsteps, action SFX, and gentle ambient audio purely in NumPy."""
+    try:
+        rng = np.random.default_rng(abs(hash(kind)) % 100000 + 17)
+        if kind == "step_grass":
+            dur = 0.085
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            noise = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=9)
+            thump = np.sin(2.0 * np.pi * np.linspace(135.0, 75.0, n, dtype=np.float32) * t)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.4
+            wave = (noise * 0.72 + thump * 0.35) * env * 0.14
+        elif kind == "step_stone":
+            dur = 0.068
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            click = np.sin(2.0 * np.pi * np.linspace(410.0, 165.0, n, dtype=np.float32) * t)
+            grit = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=4)
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 2.2
+            wave = (click * 0.55 + grit * 0.45) * env * 0.14
+        elif kind == "step_sand":
+            dur = 0.095
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            noise = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=5)
+            env = (np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.1) * np.linspace(1.0, 0.35, n, dtype=np.float32)
+            wave = noise * env * 0.13
+        elif kind == "step_water":
+            dur = 0.135
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            splash = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=6)
+            bubble = np.sin(2.0 * np.pi * np.cumsum(np.linspace(210.0, 520.0, n, dtype=np.float32)) / sample_rate)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.3
+            wave = (splash * 0.62 + bubble * 0.38) * env * 0.16
+        elif kind == "eat":
+            dur = 0.18
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            noise = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=6)
+            crunch = np.abs(np.sin(2.0 * np.pi * 11.0 * t)) ** 1.8
+            low = np.sin(2.0 * np.pi * 185.0 * t) * 0.32
+            env = np.linspace(1.0, 0.15, n, dtype=np.float32)
+            wave = (noise * 0.85 + low) * crunch * env * 0.24
+        elif kind == "slash":
+            dur = 0.115
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            whoosh = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=5)
+            ring = np.sin(2.0 * np.pi * np.cumsum(np.linspace(980.0, 310.0, n, dtype=np.float32)) / sample_rate)
+            env = (np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.9) * np.linspace(1.0, 0.1, n, dtype=np.float32)
+            wave = (whoosh * 0.65 + ring * 0.40) * env * 0.22
+        elif kind == "tool_break":
+            dur = 0.24
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            snap = rng.uniform(-1.0, 1.0, size=n).astype(np.float32)
+            drop = np.sign(np.sin(2.0 * np.pi * np.cumsum(np.linspace(290.0, 72.0, n, dtype=np.float32)) / sample_rate))
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 1.6
+            wave = (snap * 0.55 + drop * 0.45) * env * 0.24
+        elif kind == "chest":
+            dur = 0.18
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            creak = np.sin(2.0 * np.pi * np.cumsum(np.linspace(155.0, 235.0, n, dtype=np.float32)) / sample_rate)
+            wood = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=11)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.2
+            wave = (creak * 0.58 + wood * 0.42) * env * 0.20
+        elif kind == "smelt":
+            dur = 0.22
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            sizzle = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=4)
+            chime = np.sin(2.0 * np.pi * np.cumsum(np.linspace(520.0, 780.0, n, dtype=np.float32)) / sample_rate)
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 1.2
+            wave = (sizzle * 0.40 + chime * 0.60) * env * 0.20
+        elif kind == "ambient":
+            # Gentle, seamless 4-second peaceful breeze + warm subtle harmonic pad
+            dur = 4.0
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            raw_wind = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=45)
+            # Periodic wind swell for zero click at loop boundary
+            swell = 0.55 + 0.45 * np.sin(2.0 * np.pi * t / dur)
+            # Subtle warm C-major-9 calm pad (exact integer cycle counts for seamless loop!)
+            pad = (
+                0.45 * np.sin(2.0 * np.pi * 131.0 * t)
+                + 0.30 * np.sin(2.0 * np.pi * 196.0 * t)
+                + 0.20 * np.sin(2.0 * np.pi * 247.0 * t)
+            ) * (0.45 + 0.55 * np.sin(2.0 * np.pi * t / dur + 0.8) ** 2)
+            wave = (raw_wind * swell * 0.55 + pad * 0.28) * 0.042
+        else:
+            return _SilentSound()
+        return _array_to_sound(wave)
+    except Exception:
+        return _SilentSound()
+
+
 class LoadElements:
     def __init__(self, width: int = 960, height: int = 540):
         pygame.init()
@@ -179,12 +298,39 @@ class LoadElements:
         self.sound_crystal = _synthesize_tone(660, 1320, duration=0.20, volume=0.22, waveform="sine")
         self.sound_gameover = _synthesize_tone(320, 110, duration=0.35, volume=0.22, waveform="square")
 
+        # Phase 4 procedural surface footsteps, tools/food/container SFX & peaceful ambient soundscape
+        self.sound_step_grass = _synthesize_fx("step_grass")
+        self.sound_step_stone = _synthesize_fx("step_stone")
+        self.sound_step_sand = _synthesize_fx("step_sand")
+        self.sound_step_water = _synthesize_fx("step_water")
+        self.sound_eat = _synthesize_fx("eat")
+        self.sound_slash = _synthesize_fx("slash")
+        self.sound_tool_break = _synthesize_fx("tool_break")
+        self.sound_chest = _synthesize_fx("chest")
+        self.sound_smelt = _synthesize_fx("smelt")
+        self.sound_ambient = _synthesize_fx("ambient")
+        self._ambient_channel = None
+
     def play_sfx(self, sound) -> None:
         if self.config.config_sounds.get("sound_sfx", True) and sound is not None:
             try:
                 sound.play(loops=0)
             except Exception:
                 pass
+
+    def sync_ambient_audio(self, active: bool) -> None:
+        """Start or stop the gentle looping ambient soundscape respecting the Music/Ambient toggle."""
+        should_play = bool(active and self.config.config_sounds.get("sound_game", True))
+        try:
+            if should_play:
+                if self._ambient_channel is None or not self._ambient_channel.get_busy():
+                    self._ambient_channel = self.sound_ambient.play(loops=-1)
+            else:
+                if self._ambient_channel is not None:
+                    self._ambient_channel.stop()
+                    self._ambient_channel = None
+        except Exception:
+            self._ambient_channel = None
 
     def load_AI(self):
         use_tf = bool(self.config.config_AI.get("type_model", {}).get("Tensorflow", False))
