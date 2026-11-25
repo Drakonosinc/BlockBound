@@ -17,9 +17,11 @@ from pygame.locals import (
     K_F5,
     K_F9,
     K_F11,
+    K_LSHIFT,
     K_RETURN,
     KMOD_ALT,
     K_e,
+    K_m,
     K_p,
     K_r,
     K_t,
@@ -46,6 +48,7 @@ from pyforgefx import ParticleEmitter, ScreenShake, ShockwaveManager
 from AI import AIHandler
 from Interface import Interface
 from World import (
+    ARMOR_SLOTS,
     CHEST_SLOTS,
     CRAFTING_RECIPES,
     HOTBAR_BLOCKS,
@@ -53,6 +56,7 @@ from World import (
     MC_TEXTURES,
     SMELTING_RECIPES,
     TOTAL_SLOTS,
+    Arrow3D,
     BiomeWorldBuilder,
     ChestStorage,
     DroppedItem3D,
@@ -76,12 +80,14 @@ _QUALITY_TO_SCALE_FALLBACK = {
 _HOTBAR_KEYS = (K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8, K_9)
 
 
-class PyForgeCraftGame(Interface):
+class BlockBoundGame(Interface):
     """
-    Authentic Minecraft-style Infinite 3D Voxel Sandbox & 3D AI Explorer built on
+    BlockBound — Infinite 3D Voxel Survival Sandbox & 3D AI Explorer built on
     PyForge3D (100% agnostic C99/NumPy 3D engine), PyForgeUI, PyForgeFX, and PyForgeAI.
-    Phase 2 features: Progressive 10-stage mining cracks, 3D spinning dropped items with magnetic pickup,
-    27-slot Survival Inventory & Crafting Bench ([E]), and compact JSON World Save/Load ([F5]/[F9]).
+    Features infinite procedural biomes & 3D caves, progressive mining, tools & armor with durability,
+    ranged Bow & Arrow combat, Creeper/Skeleton/Zombie/Sheep/Pig 3D mobs, functional Crafting Table,
+    Smelting Furnace, persistent 18-slot Storage Chests, Doors, Beds, Hunger/Health/Oxygen/Armor HUD,
+    Sprint, live Minimap, procedural surface audio, and JSON World Save/Load.
     """
 
     def __init__(self, width: int = 960, height: int = 540) -> None:
@@ -140,13 +146,22 @@ class PyForgeCraftGame(Interface):
         self.save_manager = WorldSaveManager(self.config.base_dir)
         self.mob_manager = MobManager(max_mobs=8, seed=self.world_seed)
         self.dropped_items: list[DroppedItem3D] = []
+        self.arrows: list[Arrow3D] = []
         self.chests: dict[tuple[int, int, int], ChestStorage] = {}
+        self.respawn_pos: tuple[float, float, float] | None = None
+        self.minimap_enabled: bool = True
+        self._minimap_cache_surf: pygame.Surface | None = None
+        self._minimap_cache_timer: float = 1.0
+        self._is_sprinting: bool = False
+        self._fov_sprint_offset: float = 0.0
+        self._bow_cooldown: float = 0.0
         self.active_modal: str | None = None  # None | "inventory" | "furnace" | "chest"
         self.inventory_open: bool = False
         self._active_chest_pos: tuple[int, int, int] | None = None
         self._inv_picked_slot: int | None = None
         self._inv_picked_source: str = "inv"  # "inv" | "chest"
         self._inv_slot_rects: list[tuple[int, pygame.Rect]] = []
+        self._armor_slot_rects: list[tuple[int, pygame.Rect]] = []
         self._chest_slot_rects: list[tuple[int, pygame.Rect]] = []
         self._inv_recipe_rects: list[tuple[int, pygame.Rect]] = []
         self._furnace_recipe_rects: list[tuple[int, pygame.Rect]] = []
@@ -349,11 +364,20 @@ class PyForgeCraftGame(Interface):
         self._active_chest_pos = None
         self._inv_picked_slot = None
         self._inv_picked_source = "inv"
+        self._is_sprinting = False
+        self._fov_sprint_offset = 0.0
+        self._bow_cooldown = 0.0
+        self._minimap_cache_surf = None
+        self._minimap_cache_timer = 1.0
+        for arr in self.arrows:
+            arr.destroy()
+        self.arrows.clear()
         self.particles.clear()
         self.shockwaves.clear()
 
         if regenerate or self.world is None:
             self.chests.clear()
+            self.respawn_pos = None
             biome_name = self._current_biome_name()
             (
                 self.world,
@@ -387,9 +411,14 @@ class PyForgeCraftGame(Interface):
         self.invalidate_hud_caches()
 
         water_lvl = int(self._biome_preset.get("water_level", 6))
-        sx, top_y, sz = BiomeWorldBuilder.find_dry_spawn_xz(self.world, water_level=water_lvl)
-        spawn_y = top_y + 2.2
-        self.body = VoxelPhysicsBody(position=(sx + 0.5, spawn_y, sz + 0.5), width=0.58, height=1.65, depth=0.58)
+        if not regenerate and self.respawn_pos is not None:
+            rx, ry, rz = self.respawn_pos
+            self.body = VoxelPhysicsBody(position=(rx, ry, rz), width=0.58, height=1.65, depth=0.58)
+            sx, sz = rx, rz
+        else:
+            sx, top_y, sz = BiomeWorldBuilder.find_dry_spawn_xz(self.world, water_level=water_lvl)
+            spawn_y = top_y + 2.2
+            self.body = VoxelPhysicsBody(position=(sx + 0.5, spawn_y, sz + 0.5), width=0.58, height=1.65, depth=0.58)
         self.camera.position = self.body.eye_position
         self.camera.yaw = 0.35
         self.camera.pitch = -0.15
@@ -506,6 +535,91 @@ class PyForgeCraftGame(Interface):
         )
         return True
 
+    def try_equip_held_armor(self) -> bool:
+        """Quick-equip a held Armor piece into its matching Helmet/Chest/Legs/Boots slot on Right-Click."""
+        slot_idx = self.selected_slot % HOTBAR_SLOTS
+        stack = self.inventory.get_slot(slot_idx)
+        if stack is None or not stack.is_armor:
+            return False
+        name = stack.name
+        if self.inventory.equip_armor_from_slot(slot_idx):
+            self.play_sfx(self.sound_armor)
+            self.invalidate_hud_caches()
+            self.show_toast(f"Equipped {name}! (Def {self.inventory.total_armor_points()}/20)", color=(148, 226, 255), duration=1.8)
+            return True
+        return False
+
+    def shoot_bow(self) -> bool:
+        """Fire a real 3D Arrow projectile along the camera aim vector when holding a Bow."""
+        if self._bow_cooldown > 0.0:
+            return False
+        slot_idx = self.selected_slot % HOTBAR_SLOTS
+        stack = self.inventory.get_slot(slot_idx)
+        if stack is None or not stack.is_bow:
+            return False
+        if not self.fly_mode and self.inventory.count_item("arrow") <= 0:
+            self.show_toast("Out of Arrows! Craft Arrows in [E]", color=(248, 113, 113), duration=1.6)
+            return False
+
+        if not self.fly_mode:
+            self.inventory.remove_item("arrow", 1)
+            bow_name = stack.name
+            if self.inventory.damage_slot_tool(slot_idx, 1):
+                self.play_sfx(self.sound_tool_break)
+                self.show_toast(f"{bow_name} broke!", color=(248, 113, 113), duration=2.0)
+            self.invalidate_hud_caches()
+
+        fwd = self.camera.forward
+        ex, ey, ez = self.camera.position
+        origin = (float(ex) + float(fwd[0]) * 0.65, float(ey) - 0.10 + float(fwd[1]) * 0.65, float(ez) + float(fwd[2]) * 0.65)
+        arrow = Arrow3D(origin, (float(fwd[0]), float(fwd[1]) + 0.04, float(fwd[2])), self.scene, owner="player", speed=25.0, damage=8.0)
+        self.arrows.append(arrow)
+        self._bow_cooldown = 0.34
+        self._hand_swing_timer = 0.22
+        self.play_sfx(self.sound_bow)
+        return True
+
+    def trigger_explosion(self, cx: float, cy: float, cz: float, radius: float = 2.35) -> int:
+        """Detonate a Creeper blast: carve real 3D voxel crater, spawn shockwave/particles, and apply blast damage."""
+        icx, icy, icz = int(math.floor(cx)), int(math.floor(cy)), int(math.floor(cz))
+        r_int = int(math.ceil(radius))
+        r2 = float(radius) * float(radius)
+        carved = 0
+        for dx in range(-r_int, r_int + 1):
+            for dy in range(-r_int, r_int + 1):
+                for dz in range(-r_int, r_int + 1):
+                    if dx * dx + dy * dy + dz * dz > r2:
+                        continue
+                    bx, by, bz = icx + dx, icy + dy, icz + dz
+                    if by <= 0:
+                        continue
+                    mat = self.world.get_block(bx, by, bz)
+                    if mat is None or mat == MC_TEXTURES.BEDROCK:
+                        continue
+                    if self.world.remove_block(bx, by, bz):
+                        carved += 1
+                        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE):
+                            self._lights_dirty = True
+                        ch_store = self.chests.pop((bx, by, bz), None)
+                        if ch_store is not None:
+                            for st in ch_store.slots:
+                                if st is not None:
+                                    self.inventory.add_item(st.item_id, st.count)
+
+        self.play_sfx(self.sound_explosion)
+        self._emit_3d_fx((cx, cy, cz), (255, 168, 48), count=38, shockwave=True)
+        self._emit_3d_fx((cx, cy + 0.4, cz), (195, 202, 212), count=22, shockwave=False)
+        self.screen_shake.trigger(intensity=11.0, duration=0.38)
+        self._minimap_cache_timer = 1.0
+
+        # Distance-scaled blast damage to player (mitigated by equipped Armor!)
+        px, py, pz = self.body.position
+        dist = math.sqrt((px - cx) ** 2 + (py - cy) ** 2 + (pz - cz) ** 2)
+        if dist < 5.2 and not self.fly_mode:
+            blast_dmg = max(2.0, 12.0 * (1.0 - dist / 5.5))
+            self.damage_player(blast_dmg, reason="Creeper Explosion!")
+        return carved
+
     def _emit_3d_fx(
         self,
         world_pos: tuple[float, float, float],
@@ -592,7 +706,7 @@ class PyForgeCraftGame(Interface):
             return False
         bx, by, bz = self.current_hit.block_pos
         target_mat = self.world.get_block(bx, by, bz)
-        # Right-clicking functional blocks opens their interactive modals!
+        # Right-clicking functional blocks triggers their authentic interactive behavior!
         if not self.inventory_open:
             if target_mat == MC_TEXTURES.CRAFTING_TABLE:
                 self.open_modal("inventory")
@@ -602,6 +716,29 @@ class PyForgeCraftGame(Interface):
                 return False
             if target_mat == MC_TEXTURES.CHEST:
                 self.open_modal("chest", chest_pos=(bx, by, bz))
+                return False
+            if target_mat == MC_TEXTURES.OAK_DOOR:
+                self.world.set_block(bx, by, bz, MC_TEXTURES.OAK_DOOR_OPEN)
+                self.play_sfx(self.sound_door)
+                self._hand_swing_timer = 0.18
+                return False
+            if target_mat == MC_TEXTURES.OAK_DOOR_OPEN:
+                self.world.set_block(bx, by, bz, MC_TEXTURES.OAK_DOOR)
+                self.play_sfx(self.sound_door)
+                self._hand_swing_timer = 0.18
+                return False
+            if target_mat == MC_TEXTURES.BED:
+                self.respawn_pos = (bx + 0.5, by + 1.65, bz + 0.5)
+                t_day = self.sky_dome.time_of_day
+                if t_day >= 0.44 or t_day < 0.05:
+                    self.sky_dome.time_of_day = 0.08
+                    self.sky_dome.sync_lighting(self.renderer.light, self.renderer.fog)
+                    self.player_hp = self.player_max_hp
+                    self.play_sfx(self.sound_sleep)
+                    self.show_toast("Slept till Dawn! Respawn Point Set", color=(250, 204, 21), duration=2.4)
+                else:
+                    self.play_sfx(self.sound_sleep)
+                    self.show_toast("Respawn Point Set! (Sleep at Sunset/Night)", color=(148, 226, 255), duration=2.0)
                 return False
 
         ax, ay, az = self.current_hit.adjacent_pos
@@ -616,6 +753,12 @@ class PyForgeCraftGame(Interface):
             else:
                 return False
         else:
+            if stack.is_bow:
+                self.shoot_bow()
+                return False
+            if stack.is_armor:
+                self.try_equip_held_armor()
+                return False
             if stack.is_food:
                 self.try_eat_held_food()
                 return False
@@ -656,11 +799,11 @@ class PyForgeCraftGame(Interface):
         return self.world.get_block(bx, by, bz) == MC_TEXTURES.LAVA
 
     def _raycast_target_block(self, max_distance: float = 8.0):
-        """Raycast allowing Torch targeting while still mining cleanly through Water & Lava."""
+        """Raycast allowing Torch & Open Door targeting while still mining cleanly through Water & Lava."""
         hit_any = self.world.raycast(self.camera.position, self.camera.forward, max_distance=max_distance, skip_non_solid=False)
         if hit_any is not None:
             mat = self.world.get_block(*hit_any.block_pos)
-            if mat == MC_TEXTURES.TORCH:
+            if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.OAK_DOOR_OPEN):
                 return hit_any
         return self.world.raycast(self.camera.position, self.camera.forward, max_distance=max_distance, skip_non_solid=True)
 
@@ -839,11 +982,23 @@ class PyForgeCraftGame(Interface):
             self._spawn_dropped_item(drop_id, mx, my, mz)
         return True
 
-    def damage_player(self, amount: float, reason: str = "") -> None:
-        """Apply Survival damage to the player (ignored in Creative Fly and AI modes)."""
+    def damage_player(self, amount: float, reason: str = "", bypass_armor: bool = False) -> None:
+        """Apply Survival damage to the player with Armor mitigation & wear (ignored in Creative Fly and AI modes)."""
         if self.fly_mode or not self.mode_game.get("Player") or self.game_over:
             return
-        self.player_hp = max(0.0, self.player_hp - float(amount))
+        dmg = float(amount)
+        if not bypass_armor:
+            armor_pts = self.inventory.total_armor_points()
+            if armor_pts > 0:
+                # Up to 70% damage mitigation with full Diamond Armor (20 defense points)
+                reduction = min(0.70, armor_pts * 0.035)
+                dmg = max(0.5, dmg * (1.0 - reduction))
+                broken = self.inventory.damage_armor(1)
+                if broken:
+                    self.play_sfx(self.sound_tool_break)
+                    self.show_toast(f"{broken[0]} broke!", color=(248, 113, 113), duration=2.0)
+                self.invalidate_hud_caches()
+        self.player_hp = max(0.0, self.player_hp - dmg)
         self._player_hurt_timer = 0.32
         self._out_of_combat_timer = 0.0
         self.screen_shake.trigger(intensity=5.5, duration=0.18)
@@ -1043,6 +1198,36 @@ class PyForgeCraftGame(Interface):
         else:
             self.play_sfx(self.sound_step_grass)
 
+    def _update_arrows(self, dt: float) -> None:
+        if not self.arrows:
+            return
+        alive_arrows: list[Arrow3D] = []
+        for arr in self.arrows:
+            if not arr.alive:
+                continue
+            hit_kind, target = arr.update(
+                dt,
+                self.world,
+                self.mob_manager.mobs,
+                player_aabb=self.body.aabb,
+                player_vulnerable=(not self.fly_mode and bool(self.mode_game.get("Player"))),
+            )
+            if hit_kind == "mob" and target is not None:
+                mx, my, mz = target.body.aabb.x, target.body.aabb.min_y + 0.7, target.body.aabb.z
+                defeated = target.take_damage(arr.damage, knock_dx=arr.vx, knock_dz=arr.vz)
+                self.play_sfx(self.sound_arrow_hit)
+                self._emit_3d_fx((mx, my, mz), (255, 224, 130) if defeated else (235, 72, 72), count=12 if defeated else 7, shockwave=defeated)
+                if defeated:
+                    self._spawn_dropped_item(target.drop_item_id(), mx, my, mz)
+            elif hit_kind == "player":
+                self.play_sfx(self.sound_arrow_hit)
+                self.damage_player(arr.damage, reason="Hit by Skeleton Arrow!")
+            elif hit_kind == "voxel":
+                self.play_sfx(self.sound_arrow_hit)
+            if arr.alive:
+                alive_arrows.append(arr)
+        self.arrows = alive_arrows
+
     def step_simulation(
         self,
         dt: float,
@@ -1051,9 +1236,12 @@ class PyForgeCraftGame(Interface):
         move_y: float = 0.0,
         fly_mode: bool = False,
         swim_up: bool = False,
+        sprinting: bool = False,
     ) -> None:
         if self._toast_timer > 0.0:
             self._toast_timer = max(0.0, self._toast_timer - dt)
+        if self._bow_cooldown > 0.0:
+            self._bow_cooldown = max(0.0, self._bow_cooldown - dt)
 
         self.sky_dome.update(dt)
         pal = self.sky_dome.sync_lighting(self.renderer.light, self.renderer.fog)
@@ -1093,8 +1281,15 @@ class PyForgeCraftGame(Interface):
             self.body.step(self.world, dt, move_x=move_x, move_z=move_z)
 
         horiz_speed = math.hypot(move_x, move_z)
+        actually_sprinting = bool(sprinting and not fly_mode and not in_liquid and horiz_speed > 0.4 and self.player_hunger > 4.0)
+        self._is_sprinting = actually_sprinting
+        target_fov_boost = 7.0 if actually_sprinting else 0.0
+        self._fov_sprint_offset += (target_fov_boost - self._fov_sprint_offset) * min(1.0, dt * 10.0)
+        self.camera.fov = self._current_fov() + self._fov_sprint_offset
+
         if horiz_speed > 0.25 and (self.body.on_ground or in_liquid) and not fly_mode:
-            self._walk_bob_phase = (self._walk_bob_phase + dt * 9.5) % math.tau
+            bob_rate = 12.2 if actually_sprinting else 9.5
+            self._walk_bob_phase = (self._walk_bob_phase + dt * bob_rate) % math.tau
             self._walk_bob_amp = min(1.0, self._walk_bob_amp + dt * 6.0)
             if self.mode_game.get("Player"):
                 self._step_sound_acc += dt * max(0.7, horiz_speed / 5.2)
@@ -1115,10 +1310,11 @@ class PyForgeCraftGame(Interface):
 
         self._update_progressive_mining(dt)
         self._update_dropped_items(dt)
+        self._update_arrows(dt)
         self._check_crystal_pickups()
         self._refresh_dynamic_lights(dt)
 
-        # Survival vitals: underwater oxygen, lava burn, natural HP regeneration, and 3D Mobs!
+        # Survival vitals: underwater oxygen, lava burn, hunger/regen, and 3D Mobs!
         if self.mode_game.get("Player"):
             head_in_water = self._is_point_in_liquid(self.camera.x, self.camera.y, self.camera.z) and not self._is_point_in_lava(self.camera.x, self.camera.y, self.camera.z)
             if head_in_water and not fly_mode:
@@ -1127,7 +1323,7 @@ class PyForgeCraftGame(Interface):
                     self._drown_tick += dt
                     if self._drown_tick >= 1.0:
                         self._drown_tick = 0.0
-                        self.damage_player(2.0, reason="Low Oxygen!")
+                        self.damage_player(2.0, reason="Low Oxygen!", bypass_armor=True)
             else:
                 self.player_air = min(self.player_max_air, self.player_air + dt * 3.5)
                 self._drown_tick = 0.0
@@ -1144,7 +1340,8 @@ class PyForgeCraftGame(Interface):
             self._out_of_combat_timer += dt
             if not fly_mode:
                 if horiz_speed > 0.25:
-                    self.player_hunger = max(0.0, self.player_hunger - 0.016 * dt)
+                    drain_rate = 0.045 if actually_sprinting else 0.016
+                    self.player_hunger = max(0.0, self.player_hunger - drain_rate * dt)
                 if self.player_hp < self.player_max_hp and self.player_hunger >= 14.0 and self._out_of_combat_timer >= 4.5:
                     self._player_regen_timer += dt
                     if self._player_regen_timer >= 3.2:
@@ -1155,7 +1352,7 @@ class PyForgeCraftGame(Interface):
                     self._hunger_starve_tick += dt
                     if self._hunger_starve_tick >= 4.5:
                         self._hunger_starve_tick = 0.0
-                        self.damage_player(1.0, reason="Hungry! Eat Apples or Porkchops")
+                        self.damage_player(1.0, reason="Hungry! Eat Apples or Porkchops", bypass_armor=True)
                 else:
                     self._hunger_starve_tick = 0.0
 
@@ -1172,6 +1369,14 @@ class PyForgeCraftGame(Interface):
             )
             if mob_ev["damage_player"] > 0.0:
                 self.damage_player(mob_ev["damage_player"])
+            if mob_ev.get("hiss"):
+                self.play_sfx(self.sound_hiss)
+                self.show_toast("Creeper Hiss! Back Away!", color=(250, 204, 21), duration=1.5)
+            for ex, ey, ez in mob_ev.get("explosions", ()):
+                self.trigger_explosion(ex, ey, ez)
+            for origin, direction in mob_ev.get("skeleton_arrows", ()):
+                self.arrows.append(Arrow3D(origin, direction, self.scene, owner="mob", speed=18.5, damage=3.0))
+                self.play_sfx(self.sound_bow)
             for bx, by, bz in mob_ev["burn_positions"]:
                 self._emit_3d_fx((bx, by, bz), (255, 140, 36), count=3, shockwave=False)
             for dx, dy, dz, drop_id in mob_ev["killed_drops"]:
@@ -1220,6 +1425,21 @@ class PyForgeCraftGame(Interface):
                         self._inv_picked_source = "inv"
                         self.invalidate_hud_caches()
                         self.play_sfx(self.sound_click)
+                    return
+
+        # 2b. Armor Equipment slot click inside [E] Inventory modal (equip picked armor OR unequip worn piece!)
+        if self.active_modal == "inventory":
+            for a_idx, rect in self._armor_slot_rects:
+                if rect.collidepoint(pos):
+                    if self._inv_picked_slot is not None and self._inv_picked_source == "inv":
+                        if self.inventory.equip_armor_from_slot(self._inv_picked_slot):
+                            self.play_sfx(self.sound_armor)
+                            self.invalidate_hud_caches()
+                        self._inv_picked_slot = None
+                    else:
+                        if self.inventory.unequip_armor_slot(a_idx):
+                            self.play_sfx(self.sound_armor)
+                            self.invalidate_hud_caches()
                     return
 
         # 3. Player Inventory slot click (works inside Inventory, Chest, and Furnace modals!)
@@ -1315,6 +1535,10 @@ class PyForgeCraftGame(Interface):
                         self.invalidate_hud_caches()
                     elif event.key == K_t:
                         self._cycle_time_of_day()
+                    elif event.key == K_m:
+                        self.minimap_enabled = not self.minimap_enabled
+                        self.play_sfx(self.sound_click)
+                        self.show_toast("Minimap ON [M]" if self.minimap_enabled else "Minimap OFF [M]", color=(56, 189, 248), duration=1.4)
                     elif event.key == ck["key_jump"] and not self.fly_mode:
                         if self.body.jump():
                             self.play_sfx(self.sound_jump)
@@ -1342,11 +1566,16 @@ class PyForgeCraftGame(Interface):
                             self._mining_held = True
                             self._hand_swing_timer = 0.20
                 elif event.button == 3:
-                    # Right-click: prioritize functional blocks (Table/Furnace/Chest), then eat held food, else place block!
+                    # Right-click: functional block (Table/Furnace/Chest/Door/Bed), else shoot Bow / equip Armor / eat Food / place block!
                     if not self.place_targeted_block() and not self.inventory_open:
                         st = self.inventory.get_slot(self.selected_slot % HOTBAR_SLOTS)
-                        if st is not None and st.is_food and self.current_hit is None:
-                            self.try_eat_held_food()
+                        if st is not None and self.current_hit is None:
+                            if st.is_bow:
+                                self.shoot_bow()
+                            elif st.is_armor:
+                                self.try_equip_held_armor()
+                            elif st.is_food:
+                                self.try_eat_held_food()
             elif event.type == MOUSEBUTTONUP and event.button == 1:
                 self._mining_held = False
                 self._mining_target = None
@@ -1438,7 +1667,7 @@ class PyForgeCraftGame(Interface):
         pygame.draw.rect(surf, (*self._toast_color, alpha), (0, 0, bw, bh), 2, border_radius=8)
         txt_s.set_alpha(alpha)
         surf.blit(txt_s, (pad_x, pad_y))
-        self.screen.blit(surf, ((self.WIDTH - bw) // 2, 18))
+        self.screen.blit(surf, ((self.WIDTH - bw) // 2, 94))
 
     def _draw_slot_cell(
         self,
@@ -1472,6 +1701,8 @@ class PyForgeCraftGame(Interface):
 
         if not is_hover:
             return ""
+        if stack.is_armor and stack.durability is not None and stack.max_durability is not None:
+            return f"{stack.name} (+{stack.armor_defense} Def | {stack.durability}/{stack.max_durability})"
         if stack.is_tool and stack.durability is not None and stack.max_durability is not None:
             return f"{stack.name} (Durability {stack.durability}/{stack.max_durability})"
         if stack.is_food and stack.meta is not None:
@@ -1548,13 +1779,41 @@ class PyForgeCraftGame(Interface):
             if lbl:
                 hover_label = lbl
 
-        # Quick controls footer on left side
-        foot_y = hb_y + slot_sz + 24
-        foot_txt = self.font_small.render("[F5] Save  |  [F9] Load  |  RMB Furnace/Chest/Food", True, (165, 190, 215))
+        # Armor Equipment Row (4 Slots: Helmet, Chestplate, Leggings, Boots) right below Hotbar!
+        self._armor_slot_rects = []
+        ar_y = hb_y + slot_sz + 30
+        def_pts = self.inventory.total_armor_points()
+        red_pct = int(round(min(0.70, def_pts * 0.035) * 100.0))
+        ar_lbl = self.font_small.render(f"ARMOR EQUIPMENT  (Def: {def_pts}/20 | -{red_pct}% DMG)", True, (148, 226, 255))
+        self.screen.blit(ar_lbl, (grid_x, ar_y - 20))
+        slot_tags = ("HELM", "CHEST", "LEGS", "BOOTS")
+        for a_idx, tag in enumerate(slot_tags):
+            ax = grid_x + a_idx * (slot_sz + gap + 6)
+            rect = pygame.Rect(ax, ar_y, slot_sz, slot_sz)
+            self._armor_slot_rects.append((a_idx, rect))
+            a_st = self.inventory.get_armor_slot(a_idx)
+            lbl = self._draw_slot_cell(
+                a_st,
+                rect,
+                is_picked=False,
+                is_hover=rect.collidepoint(mouse_pos),
+                accent_border=(148, 226, 255),
+            )
+            if a_st is None:
+                tg = self.font_small.render(tag, True, (96, 114, 138))
+                tg = pygame.transform.smoothscale(tg, (min(slot_sz - 6, int(tg.get_width() * 0.72)), 11))
+                self.screen.blit(tg, (rect.x + (slot_sz - tg.get_width()) // 2, rect.y + (slot_sz - tg.get_height()) // 2))
+            if lbl:
+                hover_label = lbl
+
+        # Quick controls footer on left side (cleanly spaced below Armor row)
+        foot_y = ar_y + slot_sz + 14
+        foot_txt = self.font_small.render("[F5] Save | [F9] Load | [M] Map | Click Armor to Equip/Remove", True, (165, 190, 215))
+        foot_txt = pygame.transform.smoothscale(foot_txt, (min(9 * (slot_sz + gap), int(foot_txt.get_width() * 0.90)), 14))
         self.screen.blit(foot_txt, (grid_x, foot_y))
         if hover_label:
             hov_s = self.font_small.render(f"Item: {hover_label}", True, self.GOLDEN)
-            self.screen.blit(hov_s, (grid_x, foot_y + 22))
+            self.screen.blit(hov_s, (grid_x, foot_y + 18))
 
         # Right pane: Paginated Crafting Bench Recipes (8 per page so all 20 recipes fit with zero overlap!)
         craft_x = grid_x + 9 * (slot_sz + gap) + 18
@@ -1827,13 +2086,18 @@ class PyForgeCraftGame(Interface):
 
         sel_stack = self.inventory.get_slot(sel)
         if sel_stack is None:
-            hint_txt = "Empty Hand  |  [E] Craft  [T] Sky  [F] Fly  [F5] Save"
+            hint_txt = "Empty Hand  |  [E] Craft  [M] Map  [T] Sky  [F5] Save"
+        elif sel_stack.is_bow:
+            arrows_n = self.inventory.count_item("arrow")
+            hint_txt = f"{sel_stack.name} (Arrows: {arrows_n})  |  [RMB] Shoot  [E] Craft"
+        elif sel_stack.is_armor:
+            hint_txt = f"{sel_stack.name} (+{sel_stack.armor_defense} Def)  |  [RMB] Quick-Equip"
         elif sel_stack.is_food:
-            hint_txt = f"{sel_stack.name}  |  [RMB] Eat  [E] Craft  [F] Fly  [F5] Save"
+            hint_txt = f"{sel_stack.name}  |  [RMB] Eat  [E] Craft  [M] Map  [F5] Save"
         elif sel_stack.is_tool and sel_stack.durability is not None and sel_stack.max_durability is not None:
-            hint_txt = f"{sel_stack.name} ({sel_stack.durability}/{sel_stack.max_durability})  |  [E] Craft  [F5] Save"
+            hint_txt = f"{sel_stack.name} ({sel_stack.durability}/{sel_stack.max_durability})  |  [E] Craft  [M] Map"
         else:
-            hint_txt = f"{sel_stack.name}  |  [E] Craft  [T] Sky  [F] Fly  [F5] Save"
+            hint_txt = f"{sel_stack.name}  |  [E] Craft  [M] Map  [T] Sky  [F5] Save"
         hint_s = self.font_small.render(hint_txt, True, self.WHITE)
         hint_shadow = self.font_small.render(hint_txt, True, (18, 22, 32))
 
@@ -2003,6 +2267,34 @@ class PyForgeCraftGame(Interface):
                 pygame.draw.polygon(self.screen, (48, 34, 40), inner_l)
                 pygame.draw.polygon(self.screen, (40, 28, 34), inner_r)
 
+        # 10 Pixel-Art Silver Armor Shields cleanly stacked right ABOVE the 10 Hearts when wearing Armor!
+        armor_pts = self.inventory.total_armor_points()
+        if armor_pts > 0:
+            ay = vy - 15
+            for i in range(10):
+                ax = bar_left + i * 17
+                shield_outer = (
+                    (ax + 2, ay + 1),
+                    (ax + 12, ay + 1),
+                    (ax + 12, ay + 7),
+                    (ax + 7, ay + 12),
+                    (ax + 2, ay + 7),
+                )
+                pygame.draw.polygon(self.screen, (22, 26, 34), shield_outer)
+                need_full = (i + 1) * 2
+                need_half = i * 2 + 1
+                in_l = ((ax + 3, ay + 2), (ax + 7, ay + 2), (ax + 7, ay + 10), (ax + 3, ay + 6))
+                in_r = ((ax + 7, ay + 2), (ax + 11, ay + 2), (ax + 11, ay + 6), (ax + 7, ay + 10))
+                if armor_pts >= need_full:
+                    pygame.draw.polygon(self.screen, (216, 228, 244), in_l)
+                    pygame.draw.polygon(self.screen, (164, 182, 206), in_r)
+                elif armor_pts >= need_half:
+                    pygame.draw.polygon(self.screen, (216, 228, 244), in_l)
+                    pygame.draw.polygon(self.screen, (52, 58, 70), in_r)
+                else:
+                    pygame.draw.polygon(self.screen, (52, 58, 70), in_l)
+                    pygame.draw.polygon(self.screen, (42, 46, 56), in_r)
+
         # 10 Pixel-Art Meat Drumsticks (Hunger bar) on the right side above the hotbar!
         food_val = self.player_hunger
         for i in range(10):
@@ -2063,6 +2355,86 @@ class PyForgeCraftGame(Interface):
                 else:
                     pygame.draw.circle(self.screen, (24, 42, 62), (bx, by), 5, 1)
 
+    def _draw_minimap(self) -> None:
+        """Draw a crisp cached top-right live 2D Minimap ([M] toggle) showing terrain, player heading, mobs, and Bed."""
+        if not self.minimap_enabled or not self.mode_game.get("Player") or self.inventory_open or self.world is None:
+            return
+        self._minimap_cache_timer += self.dt
+        cells = 19
+        half = cells // 2
+        cell_sz = 6  # 19 * 6 = 114x114 px crisp top-down terrain map (< 0.1 ms amortized!)
+        map_px = cells * cell_sz
+        px, _, pz = self.body.position
+        pcx, pcz = int(math.floor(px)), int(math.floor(pz))
+
+        if self._minimap_cache_surf is None or self._minimap_cache_timer >= 0.28:
+            self._minimap_cache_timer = 0.0
+            surf = pygame.Surface((map_px + 8, map_px + 22), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (10, 16, 30, 195), (0, 0, map_px + 8, map_px + 22), border_radius=7)
+            pygame.draw.rect(surf, (56, 189, 248, 230), (0, 0, map_px + 8, map_px + 22), 2, border_radius=7)
+            ox, oy = 4, 4
+            for gx in range(cells):
+                wx = pcx + (gx - half)
+                for gz in range(cells):
+                    wz = pcz + (gz - half)
+                    top_y = self.world.get_highest_solid_y(wx, wz)
+                    if top_y is None:
+                        col = (18, 24, 38)
+                    else:
+                        mat = self.world.get_block(wx, top_y, wz)
+                        if mat is MC_TEXTURES.WATER:
+                            col = (44, 114, 214)
+                        elif mat is MC_TEXTURES.LAVA:
+                            col = (242, 102, 26)
+                        elif hasattr(mat, "top"):
+                            shade = max(0.70, min(1.22, 0.72 + (top_y - 4) * 0.032))
+                            col = (
+                                min(255, int(mat.top[0] * shade)),
+                                min(255, int(mat.top[1] * shade)),
+                                min(255, int(mat.top[2] * shade)),
+                            )
+                        else:
+                            col = (96, 152, 72)
+                    surf.fill(col, (ox + gx * cell_sz, oy + gz * cell_sz, cell_sz, cell_sz))
+
+            # Bed Respawn Marker (magenta home dot)
+            if self.respawn_pos is not None:
+                rx, _, rz = self.respawn_pos
+                bdx = int(round(rx - pcx)) + half
+                bdz = int(round(rz - pcz)) + half
+                if 0 <= bdx < cells and 0 <= bdz < cells:
+                    pygame.draw.rect(surf, (255, 76, 128), (ox + bdx * cell_sz - 1, oy + bdz * cell_sz - 1, 6, 6))
+                    pygame.draw.rect(surf, (255, 255, 255), (ox + bdx * cell_sz, oy + bdz * cell_sz, 4, 4), 1)
+
+            # Nearby Mobs (green peaceful, bright red hostile)
+            for mob in self.mob_manager.mobs:
+                if not mob.alive:
+                    continue
+                mdx = int(round(mob.body.aabb.x - pcx)) + half
+                mdz = int(round(mob.body.aabb.z - pcz)) + half
+                if 0 <= mdx < cells and 0 <= mdz < cells:
+                    m_col = (248, 62, 62) if mob.hostile else (120, 245, 130)
+                    pygame.draw.circle(surf, m_col, (ox + mdx * cell_sz + 2, oy + mdz * cell_sz + 2), 3)
+
+            # Crisp Player Heading Arrow at center
+            cx_m = ox + half * cell_sz + 2
+            cy_m = oy + half * cell_sz + 2
+            fwd = self.camera.forward_flat
+            fx, fz = float(fwd[0]), float(fwd[2])
+            tip = (cx_m + fx * 7.5, cy_m + fz * 7.5)
+            left = (cx_m - fz * 4.5 - fx * 3.5, cy_m + fx * 4.5 - fz * 3.5)
+            right = (cx_m + fz * 4.5 - fx * 3.5, cy_m - fx * 4.5 - fz * 3.5)
+            pygame.draw.polygon(surf, (16, 20, 28), [tip, left, right], 2)
+            pygame.draw.polygon(surf, (255, 244, 112), [tip, left, right])
+
+            # Compass & label footer
+            lbl = self.font_small.render("N  MAP [M]", True, self.SKYBLUE)
+            lbl = pygame.transform.smoothscale(lbl, (min(map_px, int(lbl.get_width() * 0.82)), 12))
+            surf.blit(lbl, ((map_px + 8 - lbl.get_width()) // 2, map_px + 7))
+            self._minimap_cache_surf = surf
+
+        self.screen.blit(self._minimap_cache_surf, (self.WIDTH - self._minimap_cache_surf.get_width() - 10, 10))
+
     def _draw_hotbar_and_hud(self) -> None:
         if not self.inventory_open:
             # 1. Crisp classic Minecraft center crosshair (+)
@@ -2085,8 +2457,9 @@ class PyForgeCraftGame(Interface):
             # 2. First-person held 3D textured block in bottom-right
             self._draw_first_person_held_block()
 
-        # 3. Cached top-left telemetry HUD
+        # 3. Cached top-left telemetry HUD + Top-right live Minimap ([M])
         self.screen.blit(self._get_cached_telemetry_hud(), (10, 10))
+        self._draw_minimap()
 
         # 4. Cached 9-Slot Minecraft Isometric Textured Hotbar + Survival Hearts/Oxygen
         if self.mode_game.get("Player") and not self.inventory_open:
@@ -2168,6 +2541,10 @@ class PyForgeCraftGame(Interface):
                             key_right=ck["key_right"],
                             key_up=ck["key_jump"],
                         )
+                        want_sprint = bool(keys[K_LSHIFT] and keys[ck["key_forward"]] and not self.fly_mode and self.player_hunger > 4.0)
+                        if want_sprint:
+                            vx *= 1.42
+                            vz *= 1.42
                         self.step_simulation(
                             self.dt,
                             move_x=vx,
@@ -2175,6 +2552,7 @@ class PyForgeCraftGame(Interface):
                             move_y=vy,
                             fly_mode=self.fly_mode,
                             swim_up=bool(keys[ck["key_jump"]]),
+                            sprinting=want_sprint,
                         )
                     else:
                         # Keep sky, toast timer, and floating crystals gently alive while browsing inventory

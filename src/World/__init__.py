@@ -9,6 +9,7 @@ from .BiomeWorld import (
     InfiniteBiomeGenerator,
 )
 from .Inventory import (
+    ARMOR_SLOTS,
     BACKPACK_SLOTS,
     CHEST_SLOTS,
     CRAFTING_RECIPES,
@@ -23,10 +24,11 @@ from .Inventory import (
     SurvivalInventory,
 )
 from .MinecraftTextures import MC_TEXTURES, MinecraftTexturePack
-from .Mobs import Mob3D, MobManager
+from .Mobs import Arrow3D, Mob3D, MobManager
 from .WorldSave import WorldSaveManager
 
 __all__ = [
+    "ARMOR_SLOTS",
     "BACKPACK_SLOTS",
     "BIOME_PRESETS",
     "CHEST_SLOTS",
@@ -39,6 +41,7 @@ __all__ = [
     "SMELTING_RECIPES",
     "TOTAL_SLOTS",
     "WORLD_PRESET_NAMES",
+    "Arrow3D",
     "BiomeWorldBuilder",
     "BlockDef",
     "ChestStorage",

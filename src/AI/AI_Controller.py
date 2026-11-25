@@ -6,7 +6,7 @@ import torch
 
 
 class AIHandler:
-    """3D spatial sensor and neural action controller for PyForgeCraft 3D."""
+    """3D spatial sensor and neural action controller for BlockBound."""
 
     def __init__(self, game) -> None:
         self.game = game

@@ -1,17 +1,34 @@
-# ⛏️ PyForgeCraft 3D — Pure-Pygame Voxel Sandbox & 3D AI Explorer
+# ⛏️ BlockBound — Infinite 3D Voxel Survival Sandbox & AI Explorer
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
-![PyForge3D](https://img.shields.io/badge/Engine-PyForge3D-00B4AB)
+![PyForge3D](https://img.shields.io/badge/Engine-PyForge3D_1.6-00B4AB)
 ![PyForgeUI](https://img.shields.io/badge/UI-PyForgeUI_1.1-A855F7)
 ![PyForgeFX](https://img.shields.io/badge/FX-PyForgeFX-F59E0B)
 ![PyForgeAI](https://img.shields.io/badge/AI-PyForgeAI_1.1-38BDF8)
 
-**PyForgeCraft 3D** is a Minecraft-inspired 3D voxel sandbox and 3D AI explorer game built **100% in pure Pygame** (zero OpenGL) powered by the complete PyForge suite:
+**BlockBound** is an infinite 3D voxel survival sandbox and 3D AI explorer built in **Python & Pygame** (zero OpenGL / external 3D engines) powered by the **PyForge** library suite:
 
-- **`PyForge3D`**: Vectorized 3D software rendering, multi-face `VoxelMaterial` blocks, automatic Neighbor Face Culling, 3D DDA Voxel Raycasting, sky horizon gradients, directional lighting + atmospheric fog, and 3D `VoxelPhysicsBody` gravity/jumping/collision.
-- **`PyForgeUI`**: 9 retro-modern neon menus (`Main Menu`, `Mode Game`, `Config AI`, `Options`, `Visuals`, `Sounds`, `Keys`, `Pause`, `Game Over`) plus a live translucent neural network visualizer in AI modes.
-- **`PyForgeFX`**: 3D-to-2D projected particle shatter bursts, expanding shockwaves, and trauma camera shake when breaking/placing blocks or collecting floating 3D energy crystals.
-- **`PyForgeAI`**: Train a 3D navigator agent with **Genetic Algorithm** or **Deep Q-Learning (PyTorch / TensorFlow)** to traverse 3D voxel terrain, jump obstacles, and collect crystals.
+- **[`PyForge3D`](https://github.com/Drakonosinc/PyForge3D)**: Multi-threaded C99 & NumPy software 3D rasterizer, infinite chunked voxel worlds with C99 greedy meshing, dynamic multi-point lights, 2D/3D Perlin noise, sky domes, DDA raycasting, textured 3D meshes, and AABB voxel physics.
+- **`PyForgeUI`**: 9 retro-modern menus (`Main Menu`, `Mode Game`, `Config AI`, `Options`, `Visuals`, `Sounds`, `Keys`, `Pause`, `Game Over`) with live rotating 3D diorama preview and translucent live neural network visualization.
+- **`PyForgeFX`**: 3D-to-2D projected particle bursts, explosion shockwaves, and trauma camera shake.
+- **`PyForgeAI`**: Train autonomous 3D voxel navigators using **Genetic Algorithms** or **Deep Q-Learning (PyTorch / TensorFlow)**.
+
+---
+
+## ✨ Gameplay Features
+
+- **Infinite Procedural Biomes & 3D Caves**: Seamless streaming chunks across Oak Forest, Birch Plains, Desert, Snowy Taiga, Archipelago Lakes, and Volcanic Nether with trilinear 3D underground cave networks, Coal/Iron/Gold/Diamond ores, and animated Water & Lava.
+- **Full Survival Loop**: Progressive 10-stage mining cracks, magnetic 3D spinning item drops, 27-slot Survival Inventory, paginated Crafting Bench, **Health (10 Hearts)**, **Hunger (10 Drumsticks)**, **Armor (10 Shields)**, and **Underwater Oxygen (10 Bubbles)**.
+- **Craftable Tools, Weapons & Wearable Armor**: Wood/Stone/Iron/Diamond Pickaxes, Iron Axe, Iron/Diamond Swords, **Bow & 3D Arrow Projectiles**, and **Iron / Diamond Armor Sets** (Helmet, Chestplate, Leggings, Boots) with real defense reduction & durability bars.
+- **Functional Interactive Blocks**:
+  - **Crafting Table** — Craft tools, armor, weapons, doors, beds, and building blocks.
+  - **Smelting Furnace** — Emits warm dynamic light and refines ores into ingots/diamonds, smelts glass/stone, and cooks porkchops.
+  - **Storage Chest** — Persistent 18-slot container synced with world saves.
+  - **Oak Door** — Right-click to toggle Open/Closed (walkable when open, blocks mobs when closed).
+  - **Red Bed** — Sets your Respawn Point and skips Night/Sunset straight to Dawn while restoring health.
+- **Articulated 3D Mobs**: Peaceful **Sheep** and **Pigs** plus hostile **Zombies**, **Skeleton Archers** (shooting real 3D arrows), and **Creepers** (flashing fuse hiss + real 3D voxel-crater explosions!).
+- **Sprint, Live Minimap & Procedural Audio**: Sprint with dynamic FOV boost (`L-Shift`), toggleable top-right terrain minimap (`[M]`), and 100% NumPy-synthesized surface footsteps, combat/explosion SFX, and peaceful ambient audio.
+- **Resizable Window & Persistent World Saves (`v4`)**: Edge-to-edge maximizable window + `[F11]` fullscreen, and compact JSON Save/Load (`[F5]` / `[F9]`) persisting terrain edits, chests, armor, tool durability, hunger, HP, and bed respawn coordinates.
 
 ---
 
@@ -20,20 +37,31 @@
 | Key / Input | Action |
 | :--- | :--- |
 | **`W` `A` `S` `D`** | Move in 3D |
-| **`Mouse`** (or Arrow keys) | Look around freely (First-Person) |
-| **`Space`** | Jump (Survival) / Ascend (Fly mode) |
-| **`L-Shift`** | Descend (Fly mode) |
-| **`F`** | Toggle **Creative Fly Mode** vs **Survival Gravity & Jump** |
-| **`Left Click`** | Break targeted 3D block |
-| **`Right Click`** | Place selected block from Hotbar (with self-collision guard) |
-| **`1` - `6` / Mouse Wheel** | Switch active block type in Hotbar |
+| **`L-Shift`** | **Sprint** with FOV boost (Survival) / Descend (Fly mode) |
+| **`Space`** | Jump / Swim up (Survival) / Ascend (Fly mode) |
+| **`Mouse`** | Look around freely (First-Person) |
+| **`Left Click`** | Progressive block mining (hold) / Melee attack mobs |
+| **`Right Click`** | Place block / Shoot Bow / Eat Food / Quick-equip Armor / Open Table, Furnace, Chest, Door, or Bed |
+| **`1` - `9` / Mouse Wheel** | Switch active Hotbar slot |
+| **`E`** | Open/Close **Inventory, Armor & Crafting Bench** |
+| **`M`** | Toggle **Live 2D Minimap** |
+| **`T`** | Cycle Sky Time (Dawn / Day / Sunset / Night) |
+| **`F`** | Toggle **Creative Fly Mode** vs **Survival Mode** |
+| **`F5` / `F9`** | **Save World** / **Load World** |
+| **`F11` / `Alt+Enter`** | Toggle **Fullscreen** vs Resizable Window |
 | **`P` / `ESC`** | Pause menu (releases mouse cursor) |
 
 ---
 
-## 🚀 Running the Game & Tests
+## 🚀 Installation & Running
 
 ```bash
+pip install -r requirements.txt
 python src/Main.py
+```
+
+Run the full automated test suite:
+
+```bash
 python run_tests.py
 ```

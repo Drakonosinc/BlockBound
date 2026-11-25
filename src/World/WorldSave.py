@@ -9,7 +9,7 @@ from .MinecraftTextures import MC_TEXTURES
 
 class WorldSaveManager:
     """
-    Compact JSON Save/Load manager for infinite procedural PyForgeCraft 3D worlds.
+    Compact JSON Save/Load manager for infinite procedural BlockBound worlds.
     Saves seed, world preset, SkyDome time_of_day, player pose/stats, full 27-slot Survival Inventory,
     and all persistent voxel block edits/deletions using PyForge3D's `export_overrides` / `import_overrides`.
     """
@@ -32,8 +32,9 @@ class WorldSaveManager:
             f"{bx},{by},{bz}": ch_store.to_list()
             for (bx, by, bz), ch_store in getattr(game, "chests", {}).items()
         }
+        respawn = getattr(game, "respawn_pos", None)
         payload = {
-            "version": 3,
+            "version": 4,
             "world_seed": int(game.world_seed),
             "world_type": game._current_biome_name(),
             "time_of_day": float(game.sky_dome.time_of_day),
@@ -50,8 +51,10 @@ class WorldSaveManager:
                 "selected_slot": int(game.selected_slot),
                 "hp": float(getattr(game, "player_hp", 20.0)),
                 "hunger": float(getattr(game, "player_hunger", 20.0)),
+                "respawn_pos": [float(respawn[0]), float(respawn[1]), float(respawn[2])] if respawn is not None else None,
             },
             "inventory": game.inventory.to_list(),
+            "armor": game.inventory.armor_to_list(),
             "chests": chests_payload,
             "overrides": overrides,
         }
@@ -114,6 +117,17 @@ class WorldSaveManager:
         inv_list = data.get("inventory")
         if isinstance(inv_list, list):
             game.inventory.from_list(inv_list)
+
+        armor_list = data.get("armor")
+        if isinstance(armor_list, list) and hasattr(game.inventory, "armor_from_list"):
+            game.inventory.armor_from_list(armor_list)
+
+        rp = player.get("respawn_pos")
+        if hasattr(game, "respawn_pos"):
+            if isinstance(rp, list) and len(rp) == 3:
+                game.respawn_pos = (float(rp[0]), float(rp[1]), float(rp[2]))
+            else:
+                game.respawn_pos = None
 
         chests_raw = data.get("chests")
         if hasattr(game, "chests") and isinstance(chests_raw, dict):

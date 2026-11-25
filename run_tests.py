@@ -11,16 +11,16 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 import pygame
-from Game import PyForgeCraftGame
+from Game import BlockBoundGame
 from AI import VoxelCraftEnv
 from World import HOTBAR_BLOCKS, MC_TEXTURES
 from pyforgeai import build_model, wrap_model
 
 
-class TestPyForgeCraft3D(unittest.TestCase):
+class TestBlockBound(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.game = PyForgeCraftGame(width=960, height=540)
+        cls.game = BlockBoundGame(width=960, height=540)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -513,6 +513,130 @@ class TestPyForgeCraft3D(unittest.TestCase):
             self.assertAlmostEqual(self.game.player_hp, 15.0, places=1)
             self.assertAlmostEqual(self.game.player_hunger, 12.0, places=1)
             self.assertEqual(self.game.inventory.get_slot(8).durability, start_dur - 1)
+
+    def test_14_phase5_blockbound_armor_bow_creeper_skeleton_door_bed_minimap_save_v4(self) -> None:
+        import tempfile
+        from World import CRAFTING_RECIPES
+
+        # 1. Rebrand check
+        self.assertIn("BlockBound", pygame.display.get_caption()[0])
+
+        inv = self.game.inventory
+        craft_by_name = {r.name: r for r in CRAFTING_RECIPES}
+
+        # 2. Craft & equip full Diamond Armor (20 Def = 70% damage reduction!) + verify wear!
+        inv.add_item("diamond", 14)
+        inv.add_item("wool", 4)
+        for piece_name in ("Diamond Helmet", "Diamond Chestplate", "Diamond Leggings", "Diamond Boots"):
+            self.assertTrue(inv.craft(craft_by_name[piece_name]))
+        for idx, st in enumerate(list(inv.slots)):
+            if st is not None and st.is_armor:
+                self.assertTrue(inv.equip_armor_from_slot(idx))
+        self.assertEqual(inv.total_armor_points(), 20)
+
+        self.game.player_hp = 20.0
+        self.game.damage_player(10.0)
+        # 10.0 * (1 - 0.70) = 3.0 dmg -> 17.0 HP remaining!
+        self.assertAlmostEqual(self.game.player_hp, 17.0, places=1)
+        helm_dur_after = inv.get_armor_slot(0).durability
+        self.assertEqual(helm_dur_after, inv.get_armor_slot(0).max_durability - 1)
+
+        # 3. Craft Bow & Arrows, fire a real 3D Arrow that hits a Skeleton in flight!
+        self.assertTrue(inv.craft(craft_by_name["Hunting Bow"]))
+        self.assertTrue(inv.craft(craft_by_name["Arrows"]))
+        bow_slot = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == "bow")
+        inv.swap_slots(bow_slot, 0)
+        self.game.selected_slot = 0
+
+        bx, by, bz = 6, 15, 8
+        for iz in range(4, 14):
+            for ix in range(4, 9):
+                self.game.world.set_block(ix, by - 1, iz, MC_TEXTURES.STONE)
+                for iy in (by, by + 1, by + 2):
+                    self.game.world.remove_block(ix, iy, iz)
+
+        self.game.mob_manager.clear()
+        skel = self.game.mob_manager.spawn_mob("skeleton", (6.5, float(by), 11.5), self.game.scene)
+        self.assertEqual(len(skel.parts), 6)
+        self.assertEqual(skel.drop_item_id(), "arrow")
+        self.game.body.position = (6.5, float(by) + 0.85, 5.5)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((6.5, float(by) + 1.15, 11.5))
+
+        arrows_before = inv.count_item("arrow")
+        self.assertTrue(self.game.shoot_bow())
+        self.assertEqual(inv.count_item("arrow"), arrows_before - 1)
+        self.assertEqual(len(self.game.arrows), 1)
+        hp_before = skel.hp
+        for _ in range(35):
+            self.game.step_simulation(1.0 / 60.0, fly_mode=True)
+            if skel.hp < hp_before:
+                break
+        self.assertLess(skel.hp, hp_before)
+
+        # 4. Creeper mob (6 parts) + real 3D voxel crater explosion!
+        creeper = self.game.mob_manager.spawn_mob("creeper", (6.5, float(by), 9.5), self.game.scene)
+        self.assertEqual(len(creeper.parts), 6)
+        carved = self.game.trigger_explosion(6.5, float(by), 9.5, radius=2.2)
+        self.assertGreater(carved, 4)
+
+        # 5. Functional Oak Door (Open/Close toggle) & Red Bed (Sleep Night -> Dawn + Respawn Point!)
+        self.assertTrue(inv.craft(craft_by_name["Oak Door"]))
+        self.assertTrue(inv.craft(craft_by_name["Red Bed"]))
+        door_pos = (5, by, 7)
+        bed_pos = (7, by, 7)
+        self.game.world.set_block(*door_pos, MC_TEXTURES.OAK_DOOR)
+        self.game.world.set_block(*bed_pos, MC_TEXTURES.BED)
+
+        self.game.camera.position = (5.5, float(by) + 0.5, 5.0)
+        self.game.camera.look_at((5.5, float(by) + 0.5, 7.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.game.place_targeted_block()
+        self.assertEqual(self.game.world.get_block(*door_pos), MC_TEXTURES.OAK_DOOR_OPEN)
+        self.assertFalse(self.game.world.is_solid(*door_pos))
+        # Right-click open door closes it cleanly back to solid!
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.game.place_targeted_block()
+        self.assertEqual(self.game.world.get_block(*door_pos), MC_TEXTURES.OAK_DOOR)
+        self.assertTrue(self.game.world.is_solid(*door_pos))
+
+        # Right-click Bed during Night -> skips to Dawn, restores full HP & sets respawn_pos!
+        self.game.sky_dome.time_of_day = 0.78
+        self.game.player_hp = 12.0
+        self.game.camera.position = (7.5, float(by) + 0.5, 5.0)
+        self.game.camera.look_at((7.5, float(by) + 0.5, 7.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.game.place_targeted_block()
+        self.assertAlmostEqual(self.game.sky_dome.time_of_day, 0.08, places=2)
+        self.assertEqual(self.game.player_hp, self.game.player_max_hp)
+        self.assertIsNotNone(self.game.respawn_pos)
+
+        # 6. Sprint FOV boost + Live Minimap + Inventory Armor Slots render!
+        base_fov = self.game._current_fov()
+        for _ in range(15):
+            self.game.step_simulation(1.0 / 60.0, move_x=6.0, move_z=0.0, fly_mode=False, sprinting=True)
+        self.assertGreater(self.game.camera.fov, base_fov + 2.0)
+        self.game.minimap_enabled = True
+        self.game.render_frame()
+        self.game.open_modal("inventory")
+        self.game.render_frame()
+        self.game.close_modal()
+
+        # 7. WorldSave v4 roundtrip persists Armor slots, Armor durability, and Bed respawn_pos!
+        saved_rp = self.game.respawn_pos
+        saved_helm_dur = self.game.inventory.get_armor_slot(0).durability
+        self.assertLessEqual(saved_helm_dur, helm_dur_after)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            save_path = os.path.join(tmpdir, "blockbound_v4_save.json")
+            self.assertTrue(self.game.save_world_action(path=save_path))
+            self.game.reset_world(regenerate=True)
+            self.assertEqual(self.game.inventory.total_armor_points(), 0)
+            self.assertIsNone(self.game.respawn_pos)
+            self.assertTrue(self.game.load_world_action(path=save_path))
+            self.assertEqual(self.game.inventory.total_armor_points(), 20)
+            self.assertEqual(self.game.inventory.get_armor_slot(0).durability, saved_helm_dur)
+            self.assertIsNotNone(self.game.respawn_pos)
+            self.assertAlmostEqual(self.game.respawn_pos[0], saved_rp[0], places=2)
 
 
 if __name__ == "__main__":

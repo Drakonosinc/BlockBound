@@ -14,11 +14,127 @@ def _rotate_xz(dx: float, dz: float, yaw: float) -> tuple[float, float]:
     return (dx * cy + dz * sy, -dx * sy + dz * cy)
 
 
+class Arrow3D:
+    """Real 3D flying projectile arrow shot by Player Bows or Skeleton Archers with gravity arc & hit detection."""
+
+    def __init__(
+        self,
+        origin: tuple[float, float, float],
+        direction: tuple[float, float, float],
+        scene: Scene3D,
+        owner: str = "player",
+        speed: float = 24.0,
+        damage: float = 8.0,
+    ) -> None:
+        self.scene: Scene3D = scene
+        self.owner: str = str(owner)
+        self.damage: float = float(damage)
+        self.x: float = float(origin[0])
+        self.y: float = float(origin[1])
+        self.z: float = float(origin[2])
+        dx, dy, dz = float(direction[0]), float(direction[1]), float(direction[2])
+        dlen = max(1e-5, math.sqrt(dx * dx + dy * dy + dz * dz))
+        self.vx: float = (dx / dlen) * float(speed)
+        self.vy: float = (dy / dlen) * float(speed)
+        self.vz: float = (dz / dlen) * float(speed)
+        self.alive: bool = True
+        self.stuck: bool = False
+        self.age: float = 0.0
+
+        self.mesh: Mesh3D = Primitives.textured_box(
+            0.07,
+            0.07,
+            0.66,
+            front_texture=MC_TEXTURES.tex_iron_block,
+            back_texture=MC_TEXTURES.tex_wool,
+            side_texture=MC_TEXTURES.tex_oak_planks,
+            top_texture=MC_TEXTURES.tex_oak_planks,
+            bottom_texture=MC_TEXTURES.tex_oak_planks,
+            position=(self.x, self.y, self.z),
+        )
+        self._sync_mesh()
+        scene.add_mesh(self.mesh)
+
+    def _sync_mesh(self) -> None:
+        self.mesh.transform.position = (self.x, self.y, self.z)
+        horiz = math.hypot(self.vx, self.vz)
+        if horiz > 1e-4 or abs(self.vy) > 1e-4:
+            yaw = math.atan2(-self.vx, -self.vz)
+            pitch = math.atan2(self.vy, max(1e-4, horiz))
+            self.mesh.transform.rotation = (pitch, yaw, 0.0)
+
+    def destroy(self) -> None:
+        if self.alive:
+            self.alive = False
+            self.scene.remove_mesh(self.mesh)
+
+    def update(
+        self,
+        dt: float,
+        world: ChunkedVoxelWorld,
+        mobs: list[Mob3D],
+        player_aabb=None,
+        player_vulnerable: bool = True,
+    ) -> tuple[str | None, object]:
+        """Step arrow physics. Returns `('mob', mob)`, `('player', None)`, `('voxel', None)`, or `(None, None)`."""
+        if not self.alive:
+            return (None, None)
+        self.age += dt
+        if self.stuck:
+            if self.age >= 5.5:
+                self.destroy()
+            return (None, None)
+        if self.age >= 5.0 or self.y < -12.0:
+            self.destroy()
+            return (None, None)
+
+        sub_steps = 2
+        sub_dt = dt / sub_steps
+        for _ in range(sub_steps):
+            self.vy -= 14.5 * sub_dt
+            self.x += self.vx * sub_dt
+            self.y += self.vy * sub_dt
+            self.z += self.vz * sub_dt
+
+            # Hit solid voxel -> stick cleanly into block!
+            if world.is_solid(math.floor(self.x), math.floor(self.y), math.floor(self.z)):
+                self.stuck = True
+                self.age = 0.0
+                self._sync_mesh()
+                return ("voxel", None)
+
+            # Player arrow hitting Mobs
+            if self.owner == "player":
+                for mob in mobs:
+                    if not mob.alive:
+                        continue
+                    a = mob.body.aabb
+                    if (
+                        (a.min_x - 0.16) <= self.x <= (a.max_x + 0.16)
+                        and (a.min_y - 0.08) <= self.y <= (a.max_y + 0.14)
+                        and (a.min_z - 0.16) <= self.z <= (a.max_z + 0.16)
+                    ):
+                        self.destroy()
+                        return ("mob", mob)
+            # Mob (Skeleton) arrow hitting Player
+            elif self.owner == "mob" and player_vulnerable and player_aabb is not None:
+                if (
+                    (player_aabb.min_x - 0.12) <= self.x <= (player_aabb.max_x + 0.12)
+                    and (player_aabb.min_y - 0.05) <= self.y <= (player_aabb.max_y + 0.10)
+                    and (player_aabb.min_z - 0.12) <= self.z <= (player_aabb.max_z + 0.12)
+                ):
+                    self.destroy()
+                    return ("player", None)
+
+        self._sync_mesh()
+        return (None, None)
+
+
 class Mob3D:
     """
     Articulated blocky 3D Minecraft-style Mob built from PyForge3D `Primitives.textured_box`
     parts and driven by `VoxelPhysicsBody` (real gravity, voxel collisions, ledge jumping, swimming).
-    Supports Peaceful ('sheep', 'pig') and Hostile ('zombie') behaviors.
+    Supports Peaceful ('sheep', 'pig') and Hostile ('zombie', 'creeper', 'skeleton') behaviors.
     """
 
     def __init__(
@@ -29,28 +145,46 @@ class Mob3D:
         rng: random.Random | None = None,
     ) -> None:
         self.species: str = str(species).lower()
-        self.hostile: bool = self.species == "zombie"
+        self.hostile: bool = self.species in ("zombie", "creeper", "skeleton")
         self.rng: random.Random = rng if rng is not None else random.Random()
         self.scene: Scene3D = scene
 
-        self.max_hp: float = 14.0 if self.hostile else 8.0
+        if self.species == "creeper":
+            self.max_hp: float = 16.0
+        elif self.hostile:
+            self.max_hp = 14.0
+        else:
+            self.max_hp = 8.0
         self.hp: float = self.max_hp
         self.alive: bool = True
 
         self.yaw: float = self.rng.uniform(0.0, math.tau)
         self.walk_phase: float = self.rng.uniform(0.0, math.tau)
-        self.move_speed: float = 2.65 if self.hostile else 1.55
+        if self.species == "creeper":
+            self.move_speed: float = 2.45
+        elif self.species == "skeleton":
+            self.move_speed = 2.40
+        elif self.hostile:
+            self.move_speed = 2.65
+        else:
+            self.move_speed = 1.55
         self.wander_timer: float = self.rng.uniform(0.8, 3.2)
         self.wander_dir: tuple[float, float] = (0.0, 0.0)
         self.flee_timer: float = 0.0
         self.hurt_timer: float = 0.0
         self.attack_cooldown: float = 0.0
+        self.fuse_timer: float = 0.0
+        self.fusing: bool = False
+        self._hiss_emitted: bool = False
         self.knock_vx: float = 0.0
         self.knock_vz: float = 0.0
         self._burn_tick: float = 0.0
 
         px, feet_y, pz = float(position[0]), float(position[1]), float(position[2])
-        if self.hostile:
+        if self.species == "creeper":
+            h_mob = 1.68
+            self.body = VoxelPhysicsBody(position=(px, feet_y + h_mob * 0.5, pz), width=0.56, height=h_mob, depth=0.56, jump_speed=7.2)
+        elif self.hostile:
             h_mob = 1.78
             self.body = VoxelPhysicsBody(position=(px, feet_y + h_mob * 0.5, pz), width=0.58, height=h_mob, depth=0.58, jump_speed=7.2)
         elif self.species == "sheep":
@@ -110,6 +244,82 @@ class Mob3D:
                 top_texture=MC_TEXTURES.tex_zombie_pants,
                 bottom_texture=MC_TEXTURES.tex_zombie_pants,
                 pivot_offset=(0.0, -0.33, 0.0),
+            )
+            self.parts = {
+                "head": head,
+                "torso": torso,
+                "arm_l": arm_l,
+                "arm_r": arm_r,
+                "leg_l": leg_l,
+                "leg_r": leg_r,
+            }
+        elif self.species == "creeper":
+            skin = MC_TEXTURES.tex_creeper_skin
+            head = Primitives.textured_box(
+                0.48, 0.48, 0.48,
+                front_texture=MC_TEXTURES.tex_creeper_face,
+                side_texture=skin,
+                top_texture=skin,
+                bottom_texture=skin,
+            )
+            torso = Primitives.textured_box(
+                0.44, 0.76, 0.28,
+                side_texture=skin,
+                top_texture=skin,
+                bottom_texture=skin,
+            )
+            legs = {}
+            for name in ("leg_fl", "leg_fr", "leg_bl", "leg_br"):
+                legs[name] = Primitives.textured_box(
+                    0.22, 0.46, 0.22,
+                    side_texture=skin,
+                    top_texture=skin,
+                    bottom_texture=skin,
+                    pivot_offset=(0.0, -0.23, 0.0),
+                )
+            self.parts = {"head": head, "torso": torso, **legs}
+        elif self.species == "skeleton":
+            bone = MC_TEXTURES.tex_skeleton_bone
+            head = Primitives.textured_box(
+                0.44, 0.44, 0.44,
+                front_texture=MC_TEXTURES.tex_skeleton_face,
+                side_texture=bone,
+                top_texture=bone,
+                bottom_texture=bone,
+            )
+            torso = Primitives.textured_box(
+                0.42, 0.64, 0.22,
+                side_texture=MC_TEXTURES.tex_skeleton_torso,
+                top_texture=bone,
+                bottom_texture=bone,
+            )
+            arm_l = Primitives.textured_box(
+                0.14, 0.60, 0.14,
+                side_texture=bone,
+                top_texture=bone,
+                bottom_texture=bone,
+                pivot_offset=(0.0, -0.25, 0.0),
+            )
+            arm_r = Primitives.textured_box(
+                0.14, 0.60, 0.14,
+                side_texture=bone,
+                top_texture=bone,
+                bottom_texture=bone,
+                pivot_offset=(0.0, -0.25, 0.0),
+            )
+            leg_l = Primitives.textured_box(
+                0.14, 0.68, 0.14,
+                side_texture=bone,
+                top_texture=bone,
+                bottom_texture=bone,
+                pivot_offset=(0.0, -0.34, 0.0),
+            )
+            leg_r = Primitives.textured_box(
+                0.14, 0.68, 0.14,
+                side_texture=bone,
+                top_texture=bone,
+                bottom_texture=bone,
+                pivot_offset=(0.0, -0.34, 0.0),
             )
             self.parts = {
                 "head": head,
@@ -211,6 +421,10 @@ class Mob3D:
             return "wool"
         if self.species == "zombie":
             return "iron_ore" if self.rng.random() < 0.45 else "coal_ore"
+        if self.species == "creeper":
+            return "coal_ore"
+        if self.species == "skeleton":
+            return "arrow"
         return "raw_pork"
 
     def _sync_part_transforms(self) -> None:
@@ -237,6 +451,20 @@ class Mob3D:
             _place("arm_r", +0.33, 1.24, 0.0, rx=1.45 - arm_sway)
             _place("leg_l", -0.12, 0.66, 0.0, rx=swing)
             _place("leg_r", +0.12, 0.66, 0.0, rx=-swing)
+        elif self.species == "creeper":
+            _place("torso", 0.0, 0.84, 0.0)
+            _place("head", 0.0, 1.44, 0.0, rx=math.sin(self.walk_phase * 0.5) * 0.05)
+            _place("leg_fl", -0.13, 0.46, -0.20, rx=swing)
+            _place("leg_fr", +0.13, 0.46, -0.20, rx=-swing)
+            _place("leg_bl", -0.13, 0.46, +0.20, rx=-swing)
+            _place("leg_br", +0.13, 0.46, +0.20, rx=swing)
+        elif self.species == "skeleton":
+            _place("torso", 0.0, 0.98, 0.0)
+            _place("head", 0.0, 1.52, 0.0, rx=math.sin(self.walk_phase * 0.5) * 0.05)
+            _place("arm_l", -0.29, 1.24, 0.0, rx=1.35)
+            _place("arm_r", +0.29, 1.24, 0.0, rx=1.48)
+            _place("leg_l", -0.11, 0.68, 0.0, rx=swing)
+            _place("leg_r", +0.11, 0.68, 0.0, rx=-swing)
         elif self.species == "sheep":
             _place("torso", 0.0, 0.72, 0.0)
             _place("head", 0.0, 0.88, -0.56, rx=math.sin(self.walk_phase * 0.5) * 0.08)
@@ -252,10 +480,13 @@ class Mob3D:
             _place("leg_bl", -0.17, 0.34, +0.25, rx=-swing)
             _place("leg_br", +0.17, 0.34, +0.25, rx=swing)
 
-        # Red flash feedback on hit (restored cleanly when hurt_timer expires)
+        # Red flash on hit OR escalating white flash while Creeper fuse is sizzling!
         if self.hurt_timer > 0.0:
             for m in self.parts.values():
                 m.face_colors[:] = (255, 72, 72)
+        elif self.fusing and math.sin(self.fuse_timer * (14.0 + self.fuse_timer * 18.0)) > 0.0:
+            for m in self.parts.values():
+                m.face_colors[:] = (255, 255, 255)
         else:
             for k, m in self.parts.items():
                 m.face_colors[:] = self._orig_colors[k]
@@ -272,7 +503,14 @@ class Mob3D:
         Advance AI, physics, limb animation, sunlight burn (zombies), and melee attacks.
         Returns event dict: `{"damage_player": float, "burning": bool, "died": bool}`.
         """
-        events = {"damage_player": 0.0, "burning": False, "died": False}
+        events: dict = {
+            "damage_player": 0.0,
+            "burning": False,
+            "died": False,
+            "hiss": False,
+            "exploded": None,
+            "shoot_arrow": None,
+        }
         if not self.alive:
             return events
 
@@ -294,8 +532,8 @@ class Mob3D:
         move_z = 0.0
 
         if self.hostile:
-            # Zombie sunlight burn outdoors during bright day
-            if day_factor > 0.72:
+            # Undead (Zombie & Skeleton) burn outdoors during bright day — Creepers don't!
+            if self.species in ("zombie", "skeleton") and day_factor > 0.72:
                 ix, iz = int(math.floor(mx)), int(math.floor(mz))
                 top_y = world.get_highest_solid_y(ix, iz)
                 if top_y is None or my >= top_y:
@@ -308,15 +546,56 @@ class Mob3D:
                             return events
 
             if dist_p < 18.0 and player_vulnerable:
-                if dist_p > 1.15:
-                    nx, nz = dx_p / max(dist_p, 1e-4), dz_p / max(dist_p, 1e-4)
-                    move_x = nx * self.move_speed
-                    move_z = nz * self.move_speed
-                    self.yaw = math.atan2(-nx, -nz)
-                if dist_3d < 1.65 and self.attack_cooldown <= 0.0:
-                    self.attack_cooldown = 1.15
-                    events["damage_player"] = 2.0  # 1 full Minecraft heart
+                nx, nz = dx_p / max(dist_p, 1e-4), dz_p / max(dist_p, 1e-4)
+                self.yaw = math.atan2(-nx, -nz)
+                if self.species == "creeper":
+                    # Stalk silently, start sizzling fuse when close, detonate at 1.45s!
+                    if dist_3d < 2.85:
+                        self.fusing = True
+                        if not self._hiss_emitted:
+                            self._hiss_emitted = True
+                            events["hiss"] = True
+                    elif self.fusing and dist_3d > 4.6:
+                        self.fusing = False
+                        self.fuse_timer = 0.0
+                        self._hiss_emitted = False
+
+                    if self.fusing:
+                        self.fuse_timer += dt
+                        move_x = nx * (self.move_speed * 0.32)
+                        move_z = nz * (self.move_speed * 0.32)
+                        if self.fuse_timer >= 1.45:
+                            events["exploded"] = (mx, my + 0.8, mz)
+                            self.destroy()
+                            return events
+                    elif dist_p > 1.35:
+                        move_x = nx * self.move_speed
+                        move_z = nz * self.move_speed
+                elif self.species == "skeleton":
+                    # Ranged archer: hold standoff distance and fire 3D Arrows!
+                    if dist_p > 10.5:
+                        move_x = nx * self.move_speed
+                        move_z = nz * self.move_speed
+                    elif dist_p < 4.2:
+                        move_x = -nx * (self.move_speed * 0.75)
+                        move_z = -nz * (self.move_speed * 0.75)
+                    if 2.2 <= dist_p <= 16.0 and self.attack_cooldown <= 0.0:
+                        self.attack_cooldown = 2.25
+                        origin = (mx + nx * 0.45, my + 1.35, mz + nz * 0.45)
+                        dy_aim = (py + 0.25) - (my + 1.35) + dist_p * 0.055
+                        events["shoot_arrow"] = (origin, (dx_p, dy_aim, dz_p))
+                else:  # zombie melee
+                    if dist_p > 1.15:
+                        move_x = nx * self.move_speed
+                        move_z = nz * self.move_speed
+                    if dist_3d < 1.65 and self.attack_cooldown <= 0.0:
+                        self.attack_cooldown = 1.15
+                        events["damage_player"] = 2.0  # 1 full Minecraft heart
             else:
+                if self.fusing:
+                    self.fusing = False
+                    self.fuse_timer = 0.0
+                    self._hiss_emitted = False
                 self.wander_timer -= dt
                 if self.wander_timer <= 0.0:
                     self.wander_timer = self.rng.uniform(1.6, 3.8)
@@ -505,13 +784,14 @@ class MobManager:
         sz = int(round(pz + math.sin(ang) * dist))
 
         # Decide hostile vs peaceful based on time of day / nether / underground cave depth
-        spawn_zombie = is_nether or (night_factor > 0.30 and self.rng.random() < 0.65) or (py < water_level and self.rng.random() < 0.65)
+        spawn_hostile = is_nether or (night_factor > 0.30 and self.rng.random() < 0.68) or (py < water_level and self.rng.random() < 0.65)
+        hostile_pool = ("zombie", "skeleton", "creeper")
 
-        if spawn_zombie and py < water_level:
+        if spawn_hostile and py < water_level:
             # Try spawning inside an underground cave floor near player's depth
             for y_try in range(2, max(3, water_level)):
                 if world.is_solid(sx, y_try, sz) and not world.has_block(sx, y_try + 1, sz) and not world.has_block(sx, y_try + 2, sz):
-                    self.spawn_mob("zombie", (sx + 0.5, float(y_try + 1.05), sz + 0.5), scene)
+                    self.spawn_mob(self.rng.choice(hostile_pool), (sx + 0.5, float(y_try + 1.05), sz + 0.5), scene)
                     return
 
         top_y = world.get_highest_solid_y(sx, sz)
@@ -519,7 +799,7 @@ class MobManager:
             return
         if world.has_block(sx, top_y + 1, sz) or world.has_block(sx, top_y + 2, sz):
             return
-        species = "zombie" if spawn_zombie else ("sheep" if self.rng.random() < 0.55 else "pig")
+        species = self.rng.choice(hostile_pool) if spawn_hostile else ("sheep" if self.rng.random() < 0.55 else "pig")
         self.spawn_mob(species, (sx + 0.5, float(top_y + 1.05), sz + 0.5), scene)
 
     def raycast_mob(
@@ -551,8 +831,15 @@ class MobManager:
         is_nether: bool = False,
         player_vulnerable: bool = True,
     ) -> dict:
-        """Advance all active mobs, handle despawning/spawning, and report combat/particle events."""
-        summary = {"damage_player": 0.0, "burn_positions": [], "killed_drops": []}
+        """Advance all active mobs, handle despawning/spawning, and report combat/explosion/arrow events."""
+        summary: dict = {
+            "damage_player": 0.0,
+            "burn_positions": [],
+            "killed_drops": [],
+            "hiss": False,
+            "explosions": [],
+            "skeleton_arrows": [],
+        }
         if not self.enabled:
             return summary
 
@@ -567,6 +854,13 @@ class MobManager:
             ev = mob.update(dt, world, player_pos, day_factor=day_factor, player_vulnerable=player_vulnerable)
             if ev["damage_player"] > 0.0:
                 summary["damage_player"] += ev["damage_player"]
+            if ev["hiss"]:
+                summary["hiss"] = True
+            if ev["exploded"] is not None:
+                summary["explosions"].append(ev["exploded"])
+                continue
+            if ev["shoot_arrow"] is not None:
+                summary["skeleton_arrows"].append(ev["shoot_arrow"])
             if ev["burning"] and mob.alive:
                 summary["burn_positions"].append((mob.body.aabb.x, mob.body.aabb.max_y, mob.body.aabb.z))
             if ev["died"]:

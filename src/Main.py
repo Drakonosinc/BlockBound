@@ -1,17 +1,17 @@
 import sys
 import pygame
-from Game import PyForgeCraftGame
+from Game import BlockBoundGame
 from AI import train_dqn
 from pyforgeai import genetic_algorithm, save_model
 
 
-def _evaluate_3d_model(game: PyForgeCraftGame, model) -> float:
+def _evaluate_3d_model(game: BlockBoundGame, model) -> float:
     game.models = model
     return float(game.run_with_models(max_steps=300))
 
 
 def main() -> None:
-    game = PyForgeCraftGame()
+    game = BlockBoundGame()
     while not game.exit:
         game.run_menu_loop()
         if game.exit:

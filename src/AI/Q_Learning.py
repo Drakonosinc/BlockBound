@@ -5,7 +5,7 @@ from pyforgeai import IEnvironment, QLearningTrainer, save_model
 
 
 class VoxelCraftEnv(IEnvironment):
-    """Gym-like 3D Voxel IEnvironment wrapper for Deep Q-Learning in PyForgeCraft 3D."""
+    """Gym-like 3D Voxel IEnvironment wrapper for Deep Q-Learning in BlockBound."""
 
     def __init__(self, game, render: bool = True) -> None:
         self.game = game
@@ -78,4 +78,4 @@ def train_dqn(
 
 
 if __name__ == "__main__":
-    print("Run via src/Main.py to train interactively inside PyForgeCraft 3D.")
+    print("Run via src/Main.py to train interactively inside BlockBound.")

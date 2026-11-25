@@ -12,6 +12,7 @@ HOTBAR_SLOTS = 9
 BACKPACK_SLOTS = 18
 TOTAL_SLOTS = HOTBAR_SLOTS + BACKPACK_SLOTS
 CHEST_SLOTS = 18
+ARMOR_SLOTS: tuple[str, ...] = ("helmet", "chestplate", "leggings", "boots")
 
 
 @dataclass
@@ -45,6 +46,24 @@ class ItemStack:
     def is_food(self) -> bool:
         m = self.meta
         return m is not None and m.get("kind") == "food"
+
+    @property
+    def is_armor(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("kind") == "armor"
+
+    @property
+    def armor_slot(self) -> str | None:
+        return MC_TEXTURES.get_armor_slot(self.item_id)
+
+    @property
+    def armor_defense(self) -> int:
+        return MC_TEXTURES.get_armor_defense(self.item_id)
+
+    @property
+    def is_bow(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("kind") == "bow"
 
     @property
     def max_stack(self) -> int:
@@ -86,6 +105,10 @@ CRAFTING_RECIPES: list[CraftingRecipe] = [
     CraftingRecipe("Crafting Table", "crafting_table", 1, (("oak_planks", 4),)),
     CraftingRecipe("Furnace", "furnace", 1, (("cobblestone", 8),)),
     CraftingRecipe("Storage Chest", "chest", 1, (("oak_planks", 8),)),
+    CraftingRecipe("Oak Door", "oak_door", 2, (("oak_planks", 6),)),
+    CraftingRecipe("Red Bed", "bed", 1, (("wool", 2), ("oak_planks", 3))),
+    CraftingRecipe("Hunting Bow", "bow", 1, (("oak_planks", 3), ("oak_log", 1))),
+    CraftingRecipe("Arrows", "arrow", 6, (("oak_planks", 2), ("cobblestone", 1))),
     CraftingRecipe("Wooden Pickaxe", "wood_pickaxe", 1, (("oak_planks", 3), ("oak_log", 1))),
     CraftingRecipe("Stone Pickaxe", "stone_pickaxe", 1, (("cobblestone", 3), ("oak_planks", 2))),
     CraftingRecipe("Iron Pickaxe", "iron_pickaxe", 1, (("iron_ingot", 3), ("oak_planks", 2))),
@@ -93,6 +116,14 @@ CRAFTING_RECIPES: list[CraftingRecipe] = [
     CraftingRecipe("Iron Sword", "iron_sword", 1, (("iron_ingot", 2), ("oak_planks", 1))),
     CraftingRecipe("Diamond Pickaxe", "diamond_pickaxe", 1, (("diamond", 3), ("oak_planks", 2))),
     CraftingRecipe("Diamond Sword", "diamond_sword", 1, (("diamond", 2), ("oak_planks", 1))),
+    CraftingRecipe("Iron Helmet", "iron_helmet", 1, (("iron_ingot", 3),)),
+    CraftingRecipe("Iron Chestplate", "iron_chestplate", 1, (("iron_ingot", 5),)),
+    CraftingRecipe("Iron Leggings", "iron_leggings", 1, (("iron_ingot", 4),)),
+    CraftingRecipe("Iron Boots", "iron_boots", 1, (("iron_ingot", 2),)),
+    CraftingRecipe("Diamond Helmet", "diamond_helmet", 1, (("diamond", 3),)),
+    CraftingRecipe("Diamond Chestplate", "diamond_chestplate", 1, (("diamond", 5),)),
+    CraftingRecipe("Diamond Leggings", "diamond_leggings", 1, (("diamond", 4),)),
+    CraftingRecipe("Diamond Boots", "diamond_boots", 1, (("diamond", 2),)),
     CraftingRecipe("Stone Bricks", "stone_bricks", 2, (("cobblestone", 2), ("coal_ore", 1))),
     CraftingRecipe("Red Bricks", "bricks", 4, (("dirt", 2), ("cobblestone", 2))),
     CraftingRecipe("Smelt Glass", "glass", 2, (("sand", 2), ("coal_ore", 1))),
@@ -195,10 +226,12 @@ class SurvivalInventory:
 
     def __init__(self) -> None:
         self.slots: list[ItemStack | None] = [None] * TOTAL_SLOTS
+        self.armor: list[ItemStack | None] = [None] * len(ARMOR_SLOTS)
         self.reset_starter_kit()
 
     def clear(self) -> None:
         self.slots = [None] * TOTAL_SLOTS
+        self.armor = [None] * len(ARMOR_SLOTS)
 
     def reset_starter_kit(self) -> None:
         self.clear()
@@ -361,6 +394,55 @@ class SurvivalInventory:
 
     def from_list(self, data: list[dict | None]) -> None:
         self.slots = _deserialize_slot_list(data, TOTAL_SLOTS)
+
+    def get_armor_slot(self, armor_idx: int) -> ItemStack | None:
+        if 0 <= armor_idx < len(self.armor):
+            return self.armor[armor_idx]
+        return None
+
+    def total_armor_points(self) -> int:
+        """Sum defense points of all equipped armor pieces (0..20)."""
+        return min(20, sum(st.armor_defense for st in self.armor if st is not None))
+
+    def equip_armor_from_slot(self, inv_slot: int) -> bool:
+        """Equip armor item from `inv_slot` into its matching armor slot (swapping any previously worn piece)."""
+        st = self.get_slot(inv_slot)
+        if st is None or not st.is_armor or st.armor_slot not in ARMOR_SLOTS:
+            return False
+        a_idx = ARMOR_SLOTS.index(st.armor_slot)
+        prev = self.armor[a_idx]
+        self.armor[a_idx] = st
+        self.slots[inv_slot] = prev
+        return True
+
+    def unequip_armor_slot(self, armor_idx: int) -> bool:
+        """Move equipped armor from `armor_idx` back to the first free inventory slot."""
+        if not (0 <= armor_idx < len(self.armor)):
+            return False
+        st = self.armor[armor_idx]
+        if st is None:
+            return False
+        for idx in range(TOTAL_SLOTS):
+            if self.slots[idx] is None:
+                self.slots[idx] = st
+                self.armor[armor_idx] = None
+                return True
+        return False
+
+    def damage_armor(self, amount: int = 1) -> list[str]:
+        """Apply durability wear to all worn armor pieces. Returns names of any pieces that broke."""
+        broken: list[str] = []
+        for idx, st in enumerate(self.armor):
+            if st is not None and st.damage_tool(amount):
+                broken.append(st.name)
+                self.armor[idx] = None
+        return broken
+
+    def armor_to_list(self) -> list[dict | None]:
+        return _serialize_slot_list(self.armor)
+
+    def armor_from_list(self, data: list[dict | None]) -> None:
+        self.armor = _deserialize_slot_list(data, len(ARMOR_SLOTS))
 
 
 @dataclass

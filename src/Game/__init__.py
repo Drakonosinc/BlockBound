@@ -1,3 +1,6 @@
-from .PyForgeCraft import PyForgeCraftGame
+from .BlockBound import BlockBoundGame
 
-__all__ = ["PyForgeCraftGame"]
+# Backward-compatible alias
+PyForgeCraftGame = BlockBoundGame
+
+__all__ = ["BlockBoundGame", "PyForgeCraftGame"]

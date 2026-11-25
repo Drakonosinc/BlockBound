@@ -149,6 +149,65 @@ def _synthesize_fx(kind: str, sample_rate: int = 22050):
             chime = np.sin(2.0 * np.pi * np.cumsum(np.linspace(520.0, 780.0, n, dtype=np.float32)) / sample_rate)
             env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 1.2
             wave = (sizzle * 0.40 + chime * 0.60) * env * 0.20
+        elif kind == "bow":
+            dur = 0.14
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            twang = np.sin(2.0 * np.pi * np.cumsum(np.linspace(480.0, 190.0, n, dtype=np.float32)) / sample_rate)
+            whip = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=5)
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 1.7
+            wave = (twang * 0.62 + whip * 0.38) * env * 0.22
+        elif kind == "arrow_hit":
+            dur = 0.09
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            ping = np.sin(2.0 * np.pi * np.linspace(860.0, 440.0, n, dtype=np.float32) * t)
+            thud = np.sin(2.0 * np.pi * 140.0 * t)
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 2.0
+            wave = (ping * 0.55 + thud * 0.45) * env * 0.20
+        elif kind == "hiss":
+            dur = 0.52
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            raw = rng.uniform(-1.0, 1.0, size=n).astype(np.float32)
+            # Crisp high-energy Creeper fuse sizzle ramping up!
+            hp_hiss = raw - _lowpass_smooth(raw, taps=6)
+            env = (0.35 + 0.65 * np.linspace(0.0, 1.0, n, dtype=np.float32)) * np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.4
+            wave = hp_hiss * env * 0.26
+        elif kind == "explosion":
+            dur = 0.55
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            boom = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=14)
+            sub = np.sin(2.0 * np.pi * np.cumsum(np.linspace(125.0, 34.0, n, dtype=np.float32)) / sample_rate)
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 1.5
+            wave = (boom * 0.72 + sub * 0.55) * env * 0.34
+        elif kind == "door":
+            dur = 0.14
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            knock = np.sin(2.0 * np.pi * np.cumsum(np.linspace(210.0, 130.0, n, dtype=np.float32)) / sample_rate)
+            wood = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=10)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.3
+            wave = (knock * 0.60 + wood * 0.40) * env * 0.22
+        elif kind == "armor":
+            dur = 0.16
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            clink = np.sin(2.0 * np.pi * 640.0 * t) * 0.5 + np.sin(2.0 * np.pi * 980.0 * t) * 0.5
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 1.8
+            wave = clink * env * 0.20
+        elif kind == "sleep":
+            dur = 0.45
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            chord = (
+                0.45 * np.sin(2.0 * np.pi * 392.0 * t)
+                + 0.35 * np.sin(2.0 * np.pi * 494.0 * t)
+                + 0.30 * np.sin(2.0 * np.pi * 587.0 * t)
+            )
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.1
+            wave = chord * env * 0.18
         elif kind == "ambient":
             # Gentle, seamless 4-second peaceful breeze + warm subtle harmonic pad
             dur = 4.0
@@ -191,7 +250,7 @@ class LoadElements:
         # Logical 960x540 canvas + OS resizable display surface (Space Pong style -> 100% edge-to-edge fill, zero black bars!)
         self.display_screen = pygame.display.set_mode((self.window_width, self.window_height), pygame.RESIZABLE)
         self.screen = pygame.Surface((self.WIDTH, self.HEIGHT), depth=32).convert(self.display_screen)
-        pygame.display.set_caption("PyForgeCraft 3D — Voxel Sandbox & AI [F11 Fullscreen]")
+        pygame.display.set_caption("BlockBound — 3D Voxel Sandbox & AI [F11 Fullscreen]")
         self.config = Config()
         self.config.load_config()
         self.define_colors()
@@ -250,7 +309,7 @@ class LoadElements:
                 (self.window_width, self.window_height),
                 pygame.RESIZABLE,
             )
-        pygame.display.set_caption("PyForgeCraft 3D — Voxel Sandbox & AI [F11 Fullscreen]")
+        pygame.display.set_caption("BlockBound — 3D Voxel Sandbox & AI [F11 Fullscreen]")
         pygame.event.set_grab(was_grabbed)
         pygame.mouse.set_visible(was_visible)
         return self.fullscreen
@@ -308,6 +367,13 @@ class LoadElements:
         self.sound_tool_break = _synthesize_fx("tool_break")
         self.sound_chest = _synthesize_fx("chest")
         self.sound_smelt = _synthesize_fx("smelt")
+        self.sound_bow = _synthesize_fx("bow")
+        self.sound_arrow_hit = _synthesize_fx("arrow_hit")
+        self.sound_hiss = _synthesize_fx("hiss")
+        self.sound_explosion = _synthesize_fx("explosion")
+        self.sound_door = _synthesize_fx("door")
+        self.sound_armor = _synthesize_fx("armor")
+        self.sound_sleep = _synthesize_fx("sleep")
         self.sound_ambient = _synthesize_fx("ambient")
         self._ambient_channel = None
 

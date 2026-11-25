@@ -576,6 +576,114 @@ def _make_zombie_pants() -> Texture2D:
     return Texture2D(_make_noise_rgb((54, 52, 118), spread=10, seed=208))
 
 
+def _make_creeper_skin() -> Texture2D:
+    arr = _make_noise_rgb((78, 178, 62), spread=22, seed=231)
+    rng = np.random.default_rng(232)
+    # Iconic mottled Minecraft Creeper leaf-camo patches
+    for _ in range(36):
+        rx, ry = int(rng.integers(0, 15)), int(rng.integers(0, 15))
+        col = (146, 218, 132) if rng.random() < 0.45 else (42, 122, 34)
+        arr[ry:ry + 2, rx:rx + 2] = col
+    return Texture2D(arr)
+
+
+def _make_creeper_face() -> Texture2D:
+    arr = _make_creeper_skin().rgb.copy()
+    # Unmistakable dark blocky Creeper eyes & downturned mouth
+    arr[3:7, 2:6] = (14, 18, 14)
+    arr[3:7, 10:14] = (14, 18, 14)
+    arr[7:10, 6:10] = (14, 18, 14)
+    arr[9:14, 4:6] = (14, 18, 14)
+    arr[9:14, 10:12] = (14, 18, 14)
+    arr[9:12, 6:10] = (14, 18, 14)
+    return Texture2D(arr)
+
+
+def _make_skeleton_bone() -> Texture2D:
+    return Texture2D(_make_noise_rgb((222, 220, 212), spread=10, seed=233))
+
+
+def _make_skeleton_face() -> Texture2D:
+    arr = _make_skeleton_bone().rgb.copy()
+    arr[5:8, 2:6] = (24, 24, 28)
+    arr[5:8, 10:14] = (24, 24, 28)
+    arr[8:10, 7:9] = (54, 54, 58)
+    arr[11:13, 3:13] = (34, 34, 38)
+    for tx in (4, 7, 10):
+        arr[11:13, tx] = (212, 210, 202)
+    return Texture2D(arr)
+
+
+def _make_skeleton_torso() -> Texture2D:
+    arr = _make_noise_rgb((56, 56, 62), spread=6, seed=234)
+    arr[:, 7:9] = (224, 222, 214)  # spine
+    for row in (2, 5, 8, 11):
+        arr[row:row + 2, 2:14] = (224, 222, 214)  # rib bars
+    return Texture2D(arr)
+
+
+def _make_oak_door_closed() -> Texture2D:
+    arr = _make_noise_rgb((152, 112, 62), spread=10, seed=235)
+    # Dark outer doorframe & plank grooves
+    arr[0:2, :] = (88, 60, 30)
+    arr[14:16, :] = (88, 60, 30)
+    arr[:, 0:2] = (88, 60, 30)
+    arr[:, 14:16] = (88, 60, 30)
+    arr[8, 2:14] = (92, 64, 32)
+    # Upper recessed oak window panes
+    arr[3:7, 3:7] = (46, 36, 28)
+    arr[3:7, 9:13] = (46, 36, 28)
+    arr[4:6, 4:6] = (118, 152, 166)
+    arr[4:6, 10:12] = (118, 152, 166)
+    # Lower carved wooden panel
+    arr[10:13, 3:13] = (122, 86, 46)
+    # Iron door handle
+    arr[8:10, 11:13] = (216, 220, 228)
+    return Texture2D(arr)
+
+
+def _make_oak_door_open() -> Texture2D:
+    # Open doorway with alpha cutout center so the player sees & walks cleanly through!
+    rgba = np.zeros((16, 16, 4), dtype=np.uint8)
+    wood = (146, 106, 56, 255)
+    dark = (92, 64, 32, 255)
+    rgba[0:2, :] = dark
+    rgba[14:16, :] = dark
+    rgba[:, 0:3] = wood
+    rgba[:, 13:16] = wood
+    rgba[:, 2] = dark
+    rgba[:, 13] = dark
+    return Texture2D(rgba)
+
+
+def _make_bed_top() -> Texture2D:
+    arr = _make_noise_rgb((204, 34, 38), spread=12, seed=236)
+    # Oak trim at edges
+    arr[0, :] = (138, 100, 54)
+    arr[15, :] = (138, 100, 54)
+    arr[:, 0] = (138, 100, 54)
+    arr[:, 15] = (138, 100, 54)
+    # Plush white pillow at head of bed
+    arr[1:6, 1:15] = (238, 240, 244)
+    arr[2:5, 2:14] = (250, 252, 255)
+    arr[5, 1:15] = (206, 210, 218)
+    # Red blanket quilt highlight & fold
+    arr[6:8, 1:15] = (232, 56, 58)
+    arr[12, 1:15] = (164, 24, 28)
+    return Texture2D(arr)
+
+
+def _make_bed_side() -> Texture2D:
+    arr = _make_noise_rgb((154, 114, 62), spread=10, seed=237)
+    # Red blanket top strip + white mattress + wooden legs
+    arr[0:6, :] = (202, 34, 38)
+    arr[0:6, 0:5] = (236, 238, 244)
+    arr[6:9, :] = (224, 224, 228)
+    arr[9:13, :] = (142, 102, 54)
+    arr[13:16, 3:13] = (46, 34, 24)
+    return Texture2D(arr)
+
+
 def _make_furnace_top() -> Texture2D:
     arr = _make_noise_rgb((124, 124, 128), spread=12, seed=221)
     arr[0:2, :] = (76, 76, 80)
@@ -788,8 +896,125 @@ _PORK_GRID = [
 ]
 
 
+_BOW_GRID = [
+    "................",
+    "........OOO.....",
+    "......OOWWWO....",
+    ".....OWWO.OAO...",
+    "....OWWO...OA...",
+    "...OWWO....OA...",
+    "..OWWO.....OA...",
+    "..OWO......OA...",
+    "..OWO......OA...",
+    "..OWWO.....OA...",
+    "...OWWO....OA...",
+    "....OWWO...OA...",
+    ".....OWWO.OAO...",
+    "......OOWWWO....",
+    "........OOO.....",
+    "................",
+]
+
+_ARROW_GRID = [
+    "................",
+    "...........OOO..",
+    "..........OHHMO.",
+    "..........OHMMO.",
+    ".........OSOOO..",
+    "........OSO.....",
+    ".......OSO......",
+    "......OSO.......",
+    ".....OSO........",
+    "....OSO.........",
+    "..FFSO..........",
+    ".OFFSO..........",
+    "..OFSFO.........",
+    "...OFFO.........",
+    "....OO..........",
+    "................",
+]
+
+_HELMET_GRID = [
+    "................",
+    "................",
+    "....OOOOOOOO....",
+    "...OHHHHHHHHO...",
+    "..OHMMMMMMMMHO..",
+    "..OMMMMMMMMMMO..",
+    "..OMMMDDDDMMMO..",
+    "..OMMOOOOOOMMO..",
+    "..OMMO....OMMO..",
+    "..ODDO....ODDO..",
+    "..ODDO....ODDO..",
+    "...OO......OO...",
+    "................",
+    "................",
+    "................",
+    "................",
+]
+
+_CHESTPLATE_GRID = [
+    "................",
+    "..OOOO....OOOO..",
+    ".OHHHHO..OHHHHO.",
+    ".OHMMMH..HMMHHO.",
+    ".OMMMMMOOMMMMMO.",
+    ".OMMMMMMMMMMMMO.",
+    ".OOMMMMMMMMMMOO.",
+    "..OOMMMHHMMMOO..",
+    "...OMMMMMMMMO...",
+    "...OMMMDDDDMO...",
+    "...OMMMMMMMMO...",
+    "...OMDDDDDDMO...",
+    "...ODDDDDDDDO...",
+    "....OOOOOOOO....",
+    "................",
+    "................",
+]
+
+_LEGGINGS_GRID = [
+    "................",
+    "...OOOOOOOOOO...",
+    "..OHHHHHHHHHHO..",
+    "..OMMMMMMMMMMO..",
+    "..OMMMDDDDMMMO..",
+    "..OMMMO..OMMMO..",
+    "..OMMMO..OMMMO..",
+    "..OMMMO..OMMMO..",
+    "..OMDMO..OMDMO..",
+    "..OMDMO..OMDMO..",
+    "..ODDDO..ODDDO..",
+    "..ODDDO..ODDDO..",
+    "..ODDDO..ODDDO..",
+    "...OOO....OOO...",
+    "................",
+    "................",
+]
+
+_BOOTS_GRID = [
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "..OOOO....OOOO..",
+    "..OHHO....OHHO..",
+    "..OMMO....OMMO..",
+    "..OMMO....OMMO..",
+    ".OHMMO....OMMHO.",
+    ".OMMMO....OMMMO.",
+    ".ODDDDO..ODDDDO.",
+    ".OOOOOO..OOOOOO.",
+    "................",
+    "................",
+    "................",
+]
+
+
 def _build_item_sprites() -> dict[str, np.ndarray]:
     stick = {"O": (28, 20, 14), "S": (146, 106, 56)}
+    iron_pal = {"O": (40, 44, 52), "H": (246, 250, 255), "M": (202, 208, 218), "D": (136, 142, 154)}
+    diam_pal = {"O": (18, 66, 78), "H": (196, 254, 255), "M": (68, 224, 236), "D": (34, 152, 168)}
     return {
         "wood_pickaxe": _draw_pixel_sprite(_PICKAXE_GRID, {**stick, "H": (192, 152, 92), "M": (154, 114, 62)}),
         "stone_pickaxe": _draw_pixel_sprite(_PICKAXE_GRID, {**stick, "H": (176, 178, 184), "M": (126, 128, 134)}),
@@ -798,6 +1023,16 @@ def _build_item_sprites() -> dict[str, np.ndarray]:
         "iron_axe": _draw_pixel_sprite(_AXE_GRID, {**stick, "H": (244, 248, 255), "M": (196, 202, 212)}),
         "iron_sword": _draw_pixel_sprite(_SWORD_GRID, {**stick, "H": (246, 250, 255), "M": (196, 202, 212), "G": (118, 122, 134)}),
         "diamond_sword": _draw_pixel_sprite(_SWORD_GRID, {**stick, "H": (182, 254, 255), "M": (62, 218, 228), "G": (42, 148, 162)}),
+        "bow": _draw_pixel_sprite(_BOW_GRID, {"O": (42, 26, 14), "W": (166, 118, 64), "A": (222, 226, 234)}),
+        "arrow": _draw_pixel_sprite(_ARROW_GRID, {**stick, "H": (232, 236, 244), "M": (156, 162, 172), "F": (246, 248, 252)}),
+        "iron_helmet": _draw_pixel_sprite(_HELMET_GRID, iron_pal),
+        "iron_chestplate": _draw_pixel_sprite(_CHESTPLATE_GRID, iron_pal),
+        "iron_leggings": _draw_pixel_sprite(_LEGGINGS_GRID, iron_pal),
+        "iron_boots": _draw_pixel_sprite(_BOOTS_GRID, iron_pal),
+        "diamond_helmet": _draw_pixel_sprite(_HELMET_GRID, diam_pal),
+        "diamond_chestplate": _draw_pixel_sprite(_CHESTPLATE_GRID, diam_pal),
+        "diamond_leggings": _draw_pixel_sprite(_LEGGINGS_GRID, diam_pal),
+        "diamond_boots": _draw_pixel_sprite(_BOOTS_GRID, diam_pal),
         "iron_ingot": _draw_pixel_sprite(_INGOT_GRID, {"O": (44, 46, 52), "H": (248, 250, 255), "M": (208, 212, 220), "D": (148, 152, 162)}),
         "gold_ingot": _draw_pixel_sprite(_INGOT_GRID, {"O": (72, 50, 12), "H": (255, 246, 158), "M": (244, 200, 54), "D": (190, 140, 22)}),
         "diamond": _draw_pixel_sprite(_DIAMOND_GRID, {"O": (20, 74, 86), "H": (214, 255, 255), "M": (76, 228, 238), "D": (38, 164, 180)}),
@@ -815,6 +1050,16 @@ ITEM_DEFS: dict[str, dict] = {
     "iron_axe": {"name": "Iron Axe", "kind": "tool", "tool_type": "axe", "speed": 4.8, "damage": 6.5, "durability": 250, "max_stack": 1},
     "iron_sword": {"name": "Iron Sword", "kind": "weapon", "tool_type": "sword", "speed": 1.2, "damage": 7.5, "durability": 250, "max_stack": 1},
     "diamond_sword": {"name": "Diamond Sword", "kind": "weapon", "tool_type": "sword", "speed": 1.3, "damage": 10.0, "durability": 800, "max_stack": 1},
+    "bow": {"name": "Hunting Bow", "kind": "bow", "tool_type": "bow", "damage": 8.0, "durability": 160, "max_stack": 1},
+    "arrow": {"name": "Arrow", "kind": "ammo", "max_stack": 64},
+    "iron_helmet": {"name": "Iron Helmet", "kind": "armor", "armor_slot": "helmet", "defense": 2, "durability": 140, "max_stack": 1},
+    "iron_chestplate": {"name": "Iron Chestplate", "kind": "armor", "armor_slot": "chestplate", "defense": 6, "durability": 200, "max_stack": 1},
+    "iron_leggings": {"name": "Iron Leggings", "kind": "armor", "armor_slot": "leggings", "defense": 5, "durability": 180, "max_stack": 1},
+    "iron_boots": {"name": "Iron Boots", "kind": "armor", "armor_slot": "boots", "defense": 2, "durability": 150, "max_stack": 1},
+    "diamond_helmet": {"name": "Diamond Helmet", "kind": "armor", "armor_slot": "helmet", "defense": 3, "durability": 320, "max_stack": 1},
+    "diamond_chestplate": {"name": "Diamond Chestplate", "kind": "armor", "armor_slot": "chestplate", "defense": 8, "durability": 450, "max_stack": 1},
+    "diamond_leggings": {"name": "Diamond Leggings", "kind": "armor", "armor_slot": "leggings", "defense": 6, "durability": 400, "max_stack": 1},
+    "diamond_boots": {"name": "Diamond Boots", "kind": "armor", "armor_slot": "boots", "defense": 3, "durability": 350, "max_stack": 1},
     "iron_ingot": {"name": "Iron Ingot", "kind": "material", "max_stack": 64},
     "gold_ingot": {"name": "Gold Ingot", "kind": "material", "max_stack": 64},
     "diamond": {"name": "Diamond", "kind": "material", "max_stack": 64},
@@ -829,7 +1074,7 @@ _PICKAXE_TARGETS = {
     "gold_ore", "diamond_ore", "iron_block", "gold_block", "diamond_block",
     "sandstone", "netherrack", "furnace",
 }
-_AXE_TARGETS = {"oak_log", "spruce_log", "oak_planks", "crafting_table", "bookshelf", "chest"}
+_AXE_TARGETS = {"oak_log", "spruce_log", "oak_planks", "crafting_table", "bookshelf", "chest", "oak_door", "oak_door_open", "bed"}
 
 
 class MinecraftTexturePack:
@@ -892,7 +1137,7 @@ class MinecraftTexturePack:
         self.ITEM_SPRITES: dict[str, np.ndarray] = _build_item_sprites()
         self.ITEM_TEXTURES: dict[str, Texture2D] = {k: Texture2D(v) for k, v in self.ITEM_SPRITES.items()}
 
-        # Phase 3 Mob Textures (16x16 authentic blocky mobs!)
+        # Phase 3 & 5 Mob & Functional Block Textures (16x16 authentic pixel art!)
         self.tex_sheep_wool = self.tex_wool
         self.tex_sheep_face = _make_sheep_face()
         self.tex_pig_skin = _make_pig_skin()
@@ -901,6 +1146,15 @@ class MinecraftTexturePack:
         self.tex_zombie_face = _make_zombie_face()
         self.tex_zombie_shirt = _make_zombie_shirt()
         self.tex_zombie_pants = _make_zombie_pants()
+        self.tex_creeper_skin = _make_creeper_skin()
+        self.tex_creeper_face = _make_creeper_face()
+        self.tex_skeleton_bone = _make_skeleton_bone()
+        self.tex_skeleton_face = _make_skeleton_face()
+        self.tex_skeleton_torso = _make_skeleton_torso()
+        self.tex_oak_door_closed = _make_oak_door_closed()
+        self.tex_oak_door_open = _make_oak_door_open()
+        self.tex_bed_top = _make_bed_top()
+        self.tex_bed_side = _make_bed_side()
 
         # Ready-to-use PyForge3D VoxelMaterials
         self.GRASS = VoxelMaterial(
@@ -1120,6 +1374,27 @@ class MinecraftTexturePack:
             bottom_texture=self.tex_chest_top,
             name="Storage Chest",
         )
+        self.OAK_DOOR = VoxelMaterial(
+            top_texture=self.tex_oak_planks,
+            side_texture=self.tex_oak_door_closed,
+            bottom_texture=self.tex_oak_planks,
+            solid=True,
+            name="Oak Door",
+        )
+        self.OAK_DOOR_OPEN = VoxelMaterial(
+            top_texture=self.tex_oak_door_open,
+            side_texture=self.tex_oak_door_open,
+            bottom_texture=self.tex_oak_planks,
+            solid=False,
+            alpha=215,
+            name="Oak Door (Open)",
+        )
+        self.BED = VoxelMaterial(
+            top_texture=self.tex_bed_top,
+            side_texture=self.tex_bed_side,
+            bottom_texture=self.tex_oak_planks,
+            name="Red Bed",
+        )
 
         # Canonical string ID registry for inventory, crafting, drops, and world save/load!
         self.MATERIALS_BY_ID: dict[str, VoxelMaterial] = {
@@ -1151,6 +1426,9 @@ class MinecraftTexturePack:
             "crafting_table": self.CRAFTING_TABLE,
             "furnace": self.FURNACE,
             "chest": self.CHEST,
+            "oak_door": self.OAK_DOOR,
+            "oak_door_open": self.OAK_DOOR_OPEN,
+            "bed": self.BED,
             "bricks": self.BRICKS,
             "stone_bricks": self.STONE_BRICKS,
             "bookshelf": self.BOOKSHELF,
@@ -1178,6 +1456,9 @@ class MinecraftTexturePack:
             "oak_planks": 0.62,
             "crafting_table": 0.65,
             "chest": 0.72,
+            "oak_door": 0.62,
+            "oak_door_open": 0.45,
+            "bed": 0.35,
             "oak_log": 0.72,
             "spruce_log": 0.72,
             "sandstone": 0.75,
@@ -1201,6 +1482,7 @@ class MinecraftTexturePack:
             "grass": "dirt",
             "snow_grass": "dirt",
             "stone": "cobblestone",
+            "oak_door_open": "oak_door",
             "bedrock": None,
             "water": None,
             "lava": None,
@@ -1224,6 +1506,18 @@ class MinecraftTexturePack:
         if meta is not None and "durability" in meta:
             return int(meta["durability"])
         return None
+
+    def get_armor_slot(self, item_id: str) -> str | None:
+        meta = self.ITEM_DEFS.get(str(item_id))
+        if meta is not None and meta.get("kind") == "armor":
+            return str(meta.get("armor_slot"))
+        return None
+
+    def get_armor_defense(self, item_id: str) -> int:
+        meta = self.ITEM_DEFS.get(str(item_id))
+        if meta is not None and meta.get("kind") == "armor":
+            return int(meta.get("defense", 0))
+        return 0
 
     def get_mining_multiplier(self, held_item_id: str | None, target_mat: VoxelMaterial | tuple | None) -> float:
         """Return authentic Minecraft tool mining speed multiplier for `(held_item_id, target_mat)`."""
