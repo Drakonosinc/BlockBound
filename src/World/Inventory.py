@@ -41,13 +41,14 @@ class CraftingRecipe:
 
 CRAFTING_RECIPES: list[CraftingRecipe] = [
     CraftingRecipe("Oak Planks", "oak_planks", 4, (("oak_log", 1),)),
-    CraftingRecipe("Spruce -> Planks", "oak_planks", 4, (("spruce_log", 1),)),
+    CraftingRecipe("Torches", "torch", 4, (("oak_planks", 1), ("coal_ore", 1))),
     CraftingRecipe("Crafting Table", "crafting_table", 1, (("oak_planks", 4),)),
     CraftingRecipe("Stone Bricks", "stone_bricks", 2, (("cobblestone", 2), ("coal_ore", 1))),
     CraftingRecipe("Red Bricks", "bricks", 4, (("dirt", 2), ("cobblestone", 2))),
     CraftingRecipe("Smelt Glass", "glass", 2, (("sand", 2), ("coal_ore", 1))),
     CraftingRecipe("Bookshelf", "bookshelf", 2, (("oak_planks", 4), ("glass", 2))),
     CraftingRecipe("Iron Block", "iron_block", 1, (("iron_ore", 2), ("coal_ore", 1))),
+    CraftingRecipe("Gold Block", "gold_block", 1, (("gold_ore", 2), ("coal_ore", 1))),
     CraftingRecipe("Diamond Block", "diamond_block", 1, (("diamond_ore", 2),)),
     CraftingRecipe("Glowstone Lamp", "glowstone", 2, (("sand", 2), ("coal_ore", 1))),
 ]
@@ -76,11 +77,13 @@ class SurvivalInventory:
             ("oak_log", 8),
             ("sand", 8),
             ("glass", 8),
-            ("diamond_ore", 4),
+            ("torch", 8),
             ("glowstone", 4),
             # Helpful backpack crafting starters
             ("coal_ore", 6),
             ("iron_ore", 4),
+            ("gold_ore", 2),
+            ("diamond_ore", 4),
         ]
         for idx, (iid, cnt) in enumerate(starter):
             if idx < TOTAL_SLOTS:

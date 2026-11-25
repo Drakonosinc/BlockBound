@@ -324,6 +324,70 @@ class TestPyForgeCraft3D(unittest.TestCase):
         self.assertEqual(self.game.screen.get_size(), (self.game.WIDTH, self.game.HEIGHT))
         self.game.render_frame()
 
+    def test_12_phase3_caves_dynamic_torches_animated_liquids_and_mobs(self) -> None:
+        # 1. Verify 3D caves + Gold/Coal/Iron/Diamond ores exist in the deeper Overworld!
+        self.game.world.update_chunks_around(0.0, 0.0, load_radius=3, unload_radius=6, max_new_per_call=99)
+        cave_air_pockets = 0
+        ore_hits = 0
+        ore_mats = {MC_TEXTURES.COAL_ORE, MC_TEXTURES.IRON_ORE, MC_TEXTURES.GOLD_ORE, MC_TEXTURES.DIAMOND_ORE}
+        for ch in self.game.world.chunks.values():
+            for (bx, by, bz), mat in ch.blocks.items():
+                if mat in ore_mats:
+                    ore_hits += 1
+                if by >= 6 and not ch.blocks.get((bx, by - 2, bz)) and ch.blocks.get((bx, 0, bz)) == MC_TEXTURES.BEDROCK:
+                    cave_air_pockets += 1
+        self.assertGreater(ore_hits, 10)
+        self.assertGreater(cave_air_pockets, 5)
+
+        # 2. Place a Torch & verify dynamic PointLight registers in renderer.dynamic_lights
+        bx, by, bz = 6, 16, 8
+        for zc in (5, 6, 7):
+            self.game.world.remove_block(bx, by, zc)
+        self.game.world.set_block(bx, by, bz, MC_TEXTURES.STONE)
+        self.game.body.position = (6.5, 16.0, 5.5)
+        self.game.camera.position = (6.5, 16.5, 5.5)
+        self.game.camera.look_at((6.5, 16.5, 8.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.game.selected_slot = 7  # Torch starter slot
+        self.assertTrue(self.game.place_targeted_block())
+        self.assertEqual(self.game.world.get_block(bx, by, bz - 1), MC_TEXTURES.TORCH)
+        self.game._refresh_dynamic_lights(0.5, force_scan=True)
+        self.assertGreater(len(self.game.renderer.dynamic_lights), 0)
+
+        # 3. Verify animated Water/Lava updates in-place inside atlas without crashing
+        self.game.world.atlas.ensure_packed()
+        self.game._elapsed = 0.0
+        MC_TEXTURES.animate_liquids(self.game.world.atlas, 0.25)
+        MC_TEXTURES.animate_liquids(self.game.world.atlas, 0.50)
+
+        # 4. Verify articulated 3D Mobs (Sheep, Pig, Zombie), melee hit/defeat, loot drop, and Survival Hearts/Air HUD
+        self.game.mob_manager.clear()
+        zombie = self.game.mob_manager.spawn_mob("zombie", (6.5, 16.2, 7.6), self.game.scene)
+        sheep = self.game.mob_manager.spawn_mob("sheep", (4.5, 16.2, 7.6), self.game.scene)
+        self.assertEqual(len(self.game.mob_manager.mobs), 2)
+        self.assertEqual(len(zombie.parts), 6)
+        self.assertEqual(len(sheep.parts), 6)
+
+        # Aim directly at Zombie and strike repeatedly until defeated -> drops item!
+        self.game.camera.position = (6.5, 17.0, 5.5)
+        self.game.camera.look_at((6.5, 17.0, 7.6))
+        self.game.current_hit = None
+        hits = 0
+        for _ in range(6):
+            if self.game.attack_targeted_mob():
+                hits += 1
+            if not zombie.alive:
+                break
+        self.assertGreaterEqual(hits, 3)
+        self.assertFalse(zombie.alive)
+        self.assertGreater(len(self.game.dropped_items), 0)
+
+        # Render frame with damaged HP and low oxygen to exercise Hearts + Air Bubbles + Hurt flash HUD!
+        self.game.player_hp = 13.0
+        self.game.player_air = 4.5
+        self.game._player_hurt_timer = 0.15
+        self.game.render_frame()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

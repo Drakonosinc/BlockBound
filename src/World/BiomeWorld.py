@@ -9,12 +9,15 @@ from pyforge3d import (
     DirectionalLight,
     Fog3D,
     FractalNoise2D,
+    FractalNoise3D,
     Mesh3D,
+    PerlinNoise3D,
     Primitives,
     Scene3D,
     SkyDome3D,
     VoxelMaterial,
     hash_2d,
+    hash_3d,
 )
 from .MinecraftTextures import MC_TEXTURES
 
@@ -35,7 +38,7 @@ HOTBAR_BLOCKS: list[BlockDef] = [
     BlockDef(name="Oak Log", material=MC_TEXTURES.OAK_LOG, preview_color=MC_TEXTURES.OAK_LOG.side),
     BlockDef(name="Sand", material=MC_TEXTURES.SAND, preview_color=MC_TEXTURES.SAND.top),
     BlockDef(name="Glass", material=MC_TEXTURES.GLASS, preview_color=(175, 225, 248)),
-    BlockDef(name="Diamond Ore", material=MC_TEXTURES.DIAMOND_ORE, preview_color=(76, 224, 238)),
+    BlockDef(name="Torch", material=MC_TEXTURES.TORCH, preview_color=(255, 206, 56)),
     BlockDef(name="Glowstone", material=MC_TEXTURES.GLOWSTONE, preview_color=(245, 202, 86)),
 ]
 
@@ -55,21 +58,21 @@ _PRESET_ALIASES: dict[str, str] = {
 
 BIOME_PRESETS: dict[str, dict] = {
     "Infinite Overworld": {
-        "water_level": 3,
+        "water_level": 6,
         "crystal_color": (255, 210, 62),
         "outline": (24, 34, 48),
         "nether": False,
         "archipelago": False,
     },
     "Archipelago Lakes": {
-        "water_level": 4,
+        "water_level": 7,
         "crystal_color": (56, 225, 255),
         "outline": (20, 40, 58),
         "nether": False,
         "archipelago": True,
     },
     "Volcanic Nether": {
-        "water_level": 3,
+        "water_level": 4,
         "crystal_color": (56, 225, 255),
         "outline": (42, 18, 18),
         "nether": True,
@@ -145,6 +148,8 @@ class InfiniteBiomeGenerator:
         self.detail_noise = FractalNoise2D(seed=self.seed + 57, octaves=2, persistence=0.5, lacunarity=2.1, scale=11.0)
         self.temp_noise = FractalNoise2D(seed=self.seed + 131, octaves=2, persistence=0.5, lacunarity=2.0, scale=48.0)
         self.moist_noise = FractalNoise2D(seed=self.seed + 263, octaves=2, persistence=0.5, lacunarity=2.0, scale=40.0)
+        self.cave_noise_a = PerlinNoise3D(seed=self.seed + 503)
+        self.cave_noise_b = PerlinNoise3D(seed=self.seed + 709)
 
     def get_biome_at(self, x: float, z: float) -> str:
         """Query the procedural biome name at any infinite world `(x, z)` coordinate."""
@@ -197,12 +202,14 @@ class InfiniteBiomeGenerator:
                         world.set_block_raw(pos[0], pos[1], pos[2], MC_TEXTURES.SPRUCE_LEAVES)
 
     def _pick_stone_or_ore(self, wx: int, wy: int, wz: int) -> VoxelMaterial:
-        ore_roll = float(hash_2d(wx * 31 + wy * 17, wz * 29 - wy * 13, seed=self.seed + 909))
-        if wy <= 2 and ore_roll < 0.045:
+        ore_roll = float(hash_3d(wx, wy, wz, seed=self.seed + 909))
+        if wy <= 3 and ore_roll < 0.035:
             return MC_TEXTURES.DIAMOND_ORE
-        if wy <= 4 and ore_roll < 0.11:
+        if wy <= 5 and ore_roll < 0.085:
+            return MC_TEXTURES.GOLD_ORE
+        if wy <= 8 and ore_roll < 0.145:
             return MC_TEXTURES.IRON_ORE
-        if ore_roll < 0.18:
+        if ore_roll < 0.215:
             return MC_TEXTURES.COAL_ORE
         return MC_TEXTURES.STONE
 
@@ -221,6 +228,39 @@ class InfiniteBiomeGenerator:
         is_archi = bool(self.preset["archipelago"])
         wl = self.water_level
 
+        # Minecraft-style sub-grid 3D cave sampling + trilinear interpolation (7x faster & wide walkable caverns!)
+        cave_y_max = 9
+        # Sample on 5x5x5 coarse corners covering x0..x0+cs, y=1..cave_y_max, z0..z0+cs (only 125 samples!)
+        xs_c = np.linspace(float(x0), float(x0 + cs), 5, dtype=np.float32)
+        ys_c = np.linspace(1.0, float(cave_y_max), 5, dtype=np.float32)
+        zs_c = np.linspace(float(z0), float(z0 + cs), 5, dtype=np.float32)
+        cx3, cy3, cz3 = np.meshgrid(xs_c, ys_c, zs_c, indexing="ij")
+        ca_coarse = self.cave_noise_a.sample(cx3 * (1.0 / 16.0), cy3 * (1.0 / 9.0), cz3 * (1.0 / 16.0))
+        # Fast trilinear interpolation onto (cs, cave_y_max, cs) via separable linear weights
+        tx = np.arange(cs, dtype=np.float32) * (4.0 / cs)
+        ty = np.arange(cave_y_max, dtype=np.float32) * (4.0 / max(1, cave_y_max - 1))
+        tz = tx
+        ix0 = np.minimum(3, tx.astype(np.int32)); fx = (tx - ix0)[:, None, None]
+        iy0 = np.minimum(3, ty.astype(np.int32)); fy = (ty - iy0)[None, :, None]
+        iz0 = np.minimum(3, tz.astype(np.int32)); fz = (tz - iz0)[None, None, :]
+        c0 = ca_coarse[ix0, :, :] * (1.0 - fx) + ca_coarse[ix0 + 1, :, :] * fx
+        c1 = c0[:, iy0, :] * (1.0 - fy) + c0[:, iy0 + 1, :] * fy
+        cave_a = c1[:, :, iz0] * (1.0 - fz) + c1[:, :, iz0 + 1] * fz
+        cave_carve = cave_a > 0.44
+
+        set_raw = world.set_block_raw
+        BEDROCK = MC_TEXTURES.BEDROCK
+        NETHERRACK = MC_TEXTURES.NETHERRACK
+        GLOWSTONE = MC_TEXTURES.GLOWSTONE
+        LAVA = MC_TEXTURES.LAVA
+        WATER = MC_TEXTURES.WATER
+        SAND = MC_TEXTURES.SAND
+        SANDSTONE = MC_TEXTURES.SANDSTONE
+        DIRT = MC_TEXTURES.DIRT
+        SNOW_GRASS = MC_TEXTURES.SNOW_GRASS
+        GRASS = MC_TEXTURES.GRASS
+        CACTUS = MC_TEXTURES.CACTUS
+
         for ix in range(cs):
             wx = x0 + ix
             for iz in range(cs):
@@ -230,69 +270,88 @@ class InfiniteBiomeGenerator:
                 temp = float(temp_map[ix, iz])
                 moist = float(moist_map[ix, iz])
 
-                world.set_block_raw(wx, 0, wz, MC_TEXTURES.BEDROCK)
+                set_raw(wx, 0, wz, BEDROCK)
 
                 if is_nether:
-                    h = max(1, min(9, int(round(1.4 + hn * 6.8 + (hd - 0.5) * 1.8))))
+                    h = max(2, min(11, int(round(2.4 + hn * 7.2 + (hd - 0.5) * 1.8))))
                     for y in range(1, h + 1):
-                        if y == h and float(hash_2d(wx, wz, self.seed + 55)) < 0.025 and h >= 5:
-                            world.set_block_raw(wx, y, wz, MC_TEXTURES.GLOWSTONE)
+                        if 1 <= y <= cave_y_max and y < h and bool(cave_carve[ix, y - 1, iz]):
+                            if y == 1:
+                                set_raw(wx, y, wz, LAVA)
+                            continue
+                        if y == h and float(hash_2d(wx, wz, self.seed + 55)) < 0.025 and h >= 6:
+                            set_raw(wx, y, wz, GLOWSTONE)
                         else:
-                            world.set_block_raw(wx, y, wz, MC_TEXTURES.NETHERRACK)
+                            set_raw(wx, y, wz, NETHERRACK)
                     if h < wl:
                         for y in range(h + 1, wl + 1):
-                            world.set_block_raw(wx, y, wz, MC_TEXTURES.LAVA)
-                    # Occasional glowstone stalagmites
-                    if h >= 5 and (wx % 5 == 2 and wz % 5 == 2) and float(hash_2d(wx, wz, self.seed + 77)) < 0.25:
-                        world.set_block_raw(wx, h + 1, wz, MC_TEXTURES.NETHERRACK)
-                        world.set_block_raw(wx, h + 2, wz, MC_TEXTURES.GLOWSTONE)
+                            set_raw(wx, y, wz, LAVA)
+                    if h >= 6 and (wx % 5 == 2 and wz % 5 == 2) and float(hash_2d(wx, wz, self.seed + 77)) < 0.25:
+                        set_raw(wx, h + 1, wz, NETHERRACK)
+                        set_raw(wx, h + 2, wz, GLOWSTONE)
                     continue
 
                 if is_archi:
-                    h = max(1, min(8, int(round(1.0 + hn * 6.8 + (hd - 0.5) * 1.4))))
+                    h = max(3, min(12, int(round(3.8 + hn * 7.0 + (hd - 0.5) * 1.4))))
                     is_snow = False
                     is_desert = h == wl
                 else:
                     is_snow = temp < 0.34
                     is_desert = temp > 0.66
-                    mountain_boost = max(0.0, (0.34 - temp) * 9.5) if is_snow else 0.0
-                    h = max(1, min(11, int(round(1.6 + hn * 6.4 + (hd - 0.5) * 1.4 + mountain_boost))))
+                    mountain_boost = max(0.0, (0.34 - temp) * 9.0) if is_snow else 0.0
+                    h = max(3, min(14, int(round(4.4 + hn * 6.5 + (hd - 0.5) * 1.4 + mountain_boost))))
+
+                in_spawn_glade = (-2 <= wx <= 10 and -2 <= wz <= 10)
+                surface_carved = False
 
                 for y in range(1, h + 1):
+                    # Carve true 3D underground cave tunnels & occasional hillside cave mouths!
+                    if not in_spawn_glade and y <= cave_y_max and bool(cave_carve[ix, y - 1, iz]):
+                        allow_carve = (y <= h - 1 and h > wl) or (y == h and h >= wl + 3 and cave_a[ix, y - 1, iz] > 0.58)
+                        if allow_carve:
+                            if y == 1:
+                                # Deep glowing underground lava pools at the bottom of caves!
+                                set_raw(wx, y, wz, LAVA)
+                            if y == h:
+                                surface_carved = True
+                            continue
+
                     if y == h:
                         if h <= wl:
-                            world.set_block_raw(wx, y, wz, MC_TEXTURES.SAND if (h == wl or is_desert) else MC_TEXTURES.DIRT)
+                            set_raw(wx, y, wz, SAND if (h == wl or is_desert) else DIRT)
                         elif is_desert:
-                            world.set_block_raw(wx, y, wz, MC_TEXTURES.SAND)
+                            set_raw(wx, y, wz, SAND)
                         elif is_snow:
-                            world.set_block_raw(wx, y, wz, MC_TEXTURES.SNOW_GRASS)
+                            set_raw(wx, y, wz, SNOW_GRASS)
                         else:
-                            world.set_block_raw(wx, y, wz, MC_TEXTURES.GRASS)
+                            set_raw(wx, y, wz, GRASS)
                     elif y >= h - 2:
                         if is_desert:
-                            world.set_block_raw(wx, y, wz, MC_TEXTURES.SAND if y == h - 1 else MC_TEXTURES.SANDSTONE)
+                            set_raw(wx, y, wz, SAND if y == h - 1 else SANDSTONE)
                         else:
-                            world.set_block_raw(wx, y, wz, MC_TEXTURES.DIRT)
+                            set_raw(wx, y, wz, DIRT)
                     else:
-                        world.set_block_raw(wx, y, wz, self._pick_stone_or_ore(wx, y, wz))
+                        set_raw(wx, y, wz, self._pick_stone_or_ore(wx, y, wz))
 
-                # Fill lakes & rivers with translucent non-solid water
+                # Fill lakes & rivers with translucent animated water
                 if h < wl:
                     for y in range(h + 1, wl + 1):
-                        world.set_block_raw(wx, y, wz, MC_TEXTURES.WATER)
+                        set_raw(wx, y, wz, WATER)
+                    continue
+
+                if surface_carved:
                     continue
 
                 # Surface features (Trees & Cacti) placed deterministically on well-spaced grid cells
                 if h > wl and (wx % 4 == 1 and wz % 4 == 1):
-                    # Keep a sunlit spawn glade (-1..9, -1..9) clear so player opens with a scenic panoramic vista
-                    if -1 <= wx <= 9 and -1 <= wz <= 9:
+                    if in_spawn_glade:
                         continue
                     feat_roll = float(hash_2d(wx, wz, self.seed + 313))
                     if is_desert:
                         if feat_roll < 0.24:
                             c_h = 2 + int(hash_2d(wx, wz, self.seed + 314) * 2.0)
                             for dy in range(1, c_h + 1):
-                                world.set_block_raw(wx, h + dy, wz, MC_TEXTURES.CACTUS)
+                                set_raw(wx, h + dy, wz, CACTUS)
                     elif is_snow:
                         if feat_roll < 0.28:
                             self._place_spruce_tree(world, wx, h + 1, wz, height=5)

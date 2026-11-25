@@ -20,6 +20,7 @@ from .Inventory import (
     SurvivalInventory,
 )
 from .MinecraftTextures import MC_TEXTURES, MinecraftTexturePack
+from .Mobs import Mob3D, MobManager
 from .WorldSave import WorldSaveManager
 
 __all__ = [
@@ -41,6 +42,8 @@ __all__ = [
     "InfiniteBiomeGenerator",
     "ItemStack",
     "MinecraftTexturePack",
+    "Mob3D",
+    "MobManager",
     "SurvivalInventory",
     "WorldSaveManager",
 ]

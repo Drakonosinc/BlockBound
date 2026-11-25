@@ -34,6 +34,8 @@ from pyforge3d import (
     Camera3D,
     FirstPersonController,
     OrbitCamera,
+    PointLight,
+    Primitives,
     Renderer3D,
     SkyDome3D,
     VoxelPhysicsBody,
@@ -50,6 +52,7 @@ from World import (
     TOTAL_SLOTS,
     BiomeWorldBuilder,
     DroppedItem3D,
+    MobManager,
     SurvivalInventory,
     WorldSaveManager,
 )
@@ -128,14 +131,30 @@ class PyForgeCraftGame(Interface):
         self.shockwaves = ShockwaveManager()
         self.screen_shake = ScreenShake()
 
-        # Phase 2 Systems: Survival Inventory, 3D Dropped Items, Progressive Mining, World Save/Load
+        # Phase 2 & 3 Systems: Survival Inventory, 3D Dropped Items, Mining, Dynamic Lights, Mobs, Health & Air
         self.inventory = SurvivalInventory()
         self.save_manager = WorldSaveManager(self.config.base_dir)
+        self.mob_manager = MobManager(max_mobs=8, seed=self.world_seed)
         self.dropped_items: list[DroppedItem3D] = []
         self.inventory_open: bool = False
         self._inv_picked_slot: int | None = None
         self._inv_slot_rects: list[tuple[int, pygame.Rect]] = []
         self._inv_recipe_rects: list[tuple[int, pygame.Rect]] = []
+
+        self.player_max_hp: float = 20.0
+        self.player_hp: float = 20.0
+        self.player_max_air: float = 10.0
+        self.player_air: float = 10.0
+        self._player_hurt_timer: float = 0.0
+        self._player_regen_timer: float = 0.0
+        self._out_of_combat_timer: float = 0.0
+        self._drown_tick: float = 0.0
+        self._lava_tick: float = 0.0
+        self._lights_dirty: bool = True
+        self._lights_scan_timer: float = 0.0
+        self._cached_emitter_blocks: list[tuple[int, int, int, str]] = []
+        self._torch_meshes: dict[tuple[int, int, int], object] = {}
+        self._torch_fx_timer: float = 0.0
 
         self._mining_held: bool = False
         self._mining_target: tuple[int, int, int] | None = None
@@ -226,6 +245,8 @@ class PyForgeCraftGame(Interface):
         show = self._crystals_enabled()
         for c in self.crystals:
             c.mesh.visible = show and (not c.collected)
+        if hasattr(self, "mob_manager") and self.mob_manager is not None:
+            self.mob_manager.set_enabled(not show)
 
     def _sync_renderer_visuals(self) -> None:
         cv = self.config.config_visuals
@@ -291,6 +312,19 @@ class PyForgeCraftGame(Interface):
         self._mining_held = False
         self._mining_target = None
         self._mining_progress = 0.0
+        self.player_hp = self.player_max_hp
+        self.player_air = self.player_max_air
+        self._player_hurt_timer = 0.0
+        self._player_regen_timer = 0.0
+        self._out_of_combat_timer = 0.0
+        self._drown_tick = 0.0
+        self._lava_tick = 0.0
+        self._lights_dirty = True
+        self._cached_emitter_blocks.clear()
+        for m in self._torch_meshes.values():
+            if self.scene is not None:
+                self.scene.remove_mesh(m)
+        self._torch_meshes.clear()
         self.inventory_open = False
         self._inv_picked_slot = None
         self.particles.clear()
@@ -329,7 +363,7 @@ class PyForgeCraftGame(Interface):
         self._sync_crystal_visibility()
         self.invalidate_hud_caches()
 
-        water_lvl = int(self._biome_preset.get("water_level", 3))
+        water_lvl = int(self._biome_preset.get("water_level", 6))
         sx, top_y, sz = BiomeWorldBuilder.find_dry_spawn_xz(self.world, water_level=water_lvl)
         spawn_y = top_y + 2.2
         self.body = VoxelPhysicsBody(position=(sx + 0.5, spawn_y, sz + 0.5), width=0.58, height=1.65, depth=0.58)
@@ -337,8 +371,19 @@ class PyForgeCraftGame(Interface):
         self.camera.yaw = 0.35
         self.camera.pitch = -0.15
         self._last_nearest_dist = None
-        self.preview_orbit.target[:] = (4.0, 5.2, 4.0)
+        self.preview_orbit.target[:] = (4.0, 7.2, 4.0)
         self.preview_orbit.sync_camera()
+        if regenerate:
+            self.mob_manager.set_enabled(not self._crystals_enabled())
+            self.mob_manager.seed_initial_wildlife(
+                self.world,
+                self.scene,
+                center_x=sx + 0.5,
+                center_z=sz + 0.5,
+                water_level=water_lvl,
+                is_nether=bool(self._biome_preset.get("nether", False)),
+            )
+        self._refresh_dynamic_lights(0.0, force_scan=True)
 
     def close_game(self) -> None:
         self.play_sfx(self.sound_exit)
@@ -415,6 +460,8 @@ class PyForgeCraftGame(Interface):
             return False
         col = self.current_hit.color
         if self.world.remove_block(bx, by, bz):
+            if broken_mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA):
+                self._lights_dirty = True
             self.blocks_broken += 1
             self._mining_target = None
             self._mining_progress = 0.0
@@ -439,9 +486,6 @@ class PyForgeCraftGame(Interface):
             return False
 
         ax, ay, az = self.current_hit.adjacent_pos
-        if self.body.intersects_block(ax, ay, az):
-            return False
-
         slot_idx = self.selected_slot % HOTBAR_SLOTS
         stack = self.inventory.get_slot(slot_idx)
         if stack is None:
@@ -458,8 +502,14 @@ class PyForgeCraftGame(Interface):
                 return False
             preview_col = mat.top
 
+        # Solid blocks cannot be placed overlapping the player hitbox (non-solid Torches can!)
+        if getattr(mat, "solid", True) and self.body.intersects_block(ax, ay, az):
+            return False
+
         self._hand_swing_timer = 0.20
         self.world.set_block(ax, ay, az, mat)
+        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA):
+            self._lights_dirty = True
         if not self.fly_mode and stack is not None:
             self.inventory.consume_slot(slot_idx, 1)
             self.invalidate_hud_caches()
@@ -472,7 +522,190 @@ class PyForgeCraftGame(Interface):
         if self.world is None:
             return False
         bx, by, bz = math.floor(x), math.floor(y), math.floor(z)
-        return self.world.has_block(bx, by, bz) and not self.world.is_solid(bx, by, bz)
+        mat = self.world.get_block(bx, by, bz)
+        return mat in (MC_TEXTURES.WATER, MC_TEXTURES.LAVA)
+
+    def _is_point_in_lava(self, x: float, y: float, z: float) -> bool:
+        if self.world is None:
+            return False
+        bx, by, bz = math.floor(x), math.floor(y), math.floor(z)
+        return self.world.get_block(bx, by, bz) == MC_TEXTURES.LAVA
+
+    def _raycast_target_block(self, max_distance: float = 8.0):
+        """Raycast allowing Torch targeting while still mining cleanly through Water & Lava."""
+        hit_any = self.world.raycast(self.camera.position, self.camera.forward, max_distance=max_distance, skip_non_solid=False)
+        if hit_any is not None:
+            mat = self.world.get_block(*hit_any.block_pos)
+            if mat == MC_TEXTURES.TORCH:
+                return hit_any
+        return self.world.raycast(self.camera.position, self.camera.forward, max_distance=max_distance, skip_non_solid=True)
+
+    def _refresh_dynamic_lights(self, dt: float, force_scan: bool = False) -> None:
+        """
+        Collect nearby emissive blocks (Torches, Glowstone, Lava) + held Torch into
+        `renderer.dynamic_lights` for real-time C99 & NumPy multi-point cave/night illumination!
+        """
+        if self.world is None:
+            self.renderer.dynamic_lights = []
+            return
+
+        self._lights_scan_timer += dt
+        if force_scan or self._lights_dirty or self._lights_scan_timer >= 0.22:
+            self._lights_dirty = False
+            self._lights_scan_timer = 0.0
+            px, py, pz = self.body.position
+            cs = self.world.chunk_size
+            pcx = math.floor(px / cs)
+            pcz = math.floor(pz / cs)
+            TORCH = MC_TEXTURES.TORCH
+            GLOWSTONE = MC_TEXTURES.GLOWSTONE
+            LAVA = MC_TEXTURES.LAVA
+
+            water_lvl = int(self._biome_preset.get("water_level", 6))
+            on_surface = py >= water_lvl + 1.5
+            found: list[tuple[float, int, int, int, str]] = []
+            torch_positions: set[tuple[int, int, int]] = set()
+            for dx in range(-2, 3):
+                for dz in range(-2, 3):
+                    ch = self.world.chunks.get((pcx + dx, pcz + dz))
+                    if ch is None or not ch.blocks:
+                        continue
+                    for (bx, by, bz), mat in ch.blocks.items():
+                        if mat is TORCH:
+                            kind = "torch"
+                            torch_positions.add((bx, by, bz))
+                        elif mat is GLOWSTONE:
+                            kind = "glowstone"
+                        elif mat is LAVA and ((bx + bz) & 1) == 0:
+                            # Skip deeply buried cave lava lights when exploring up on the surface!
+                            if on_surface and by <= 2:
+                                continue
+                            kind = "lava"
+                        else:
+                            continue
+                        d2 = (bx + 0.5 - px) ** 2 + (by + 0.5 - py) ** 2 + (bz + 0.5 - pz) ** 2
+                        if d2 <= 22.0 * 22.0:
+                            found.append((d2, bx, by, bz, kind))
+            found.sort(key=lambda item: item[0])
+            self._cached_emitter_blocks = [(bx, by, bz, kind) for _, bx, by, bz, kind in found[:8]]
+
+            # Sync real solid 3D Torch meshes (0.14 x 0.66 x 0.14 wooden stick + glowing flame tip!)
+            for pos in list(self._torch_meshes.keys()):
+                if pos not in torch_positions:
+                    self.scene.remove_mesh(self._torch_meshes.pop(pos))
+            for pos in torch_positions:
+                if pos not in self._torch_meshes:
+                    bx, by, bz = pos
+                    t_mesh = Primitives.textured_box(
+                        0.15, 0.66, 0.15,
+                        side_texture=MC_TEXTURES.tex_torch_side,
+                        top_texture=MC_TEXTURES.tex_torch_top,
+                        bottom_texture=MC_TEXTURES.tex_oak_planks,
+                        position=(bx + 0.5, by + 0.33, bz + 0.5),
+                    )
+                    self.scene.add_mesh(t_mesh)
+                    self._torch_meshes[pos] = t_mesh
+
+        dyn_lights: list[PointLight] = []
+        # Handheld dynamic torch/glowstone light (OptiFine-style!)
+        if self.mode_game.get("Player"):
+            st = self.inventory.get_slot(self.selected_slot % HOTBAR_SLOTS)
+            if st is not None and st.item_id in ("torch", "glowstone"):
+                flicker = 1.0 + 0.06 * math.sin(self._elapsed * 14.0)
+                ex, ey, ez = self.camera.position
+                dyn_lights.append(
+                    PointLight(
+                        position=(float(ex), float(ey) - 0.15, float(ez)),
+                        intensity=1.05 * flicker,
+                        attenuation=0.075,
+                        radius=12.0,
+                        color=(255, 224, 155),
+                    )
+                )
+
+        for bx, by, bz, kind in self._cached_emitter_blocks:
+            if kind == "torch":
+                flicker = 1.0 + 0.08 * math.sin(self._elapsed * 11.5 + bx * 1.7 + bz * 2.3)
+                dyn_lights.append(
+                    PointLight(
+                        position=(bx + 0.5, by + 0.72, bz + 0.5),
+                        intensity=1.22 * flicker,
+                        attenuation=0.065,
+                        radius=13.0,
+                        color=(255, 214, 132),
+                    )
+                )
+            elif kind == "glowstone":
+                dyn_lights.append(
+                    PointLight(
+                        position=(bx + 0.5, by + 0.5, bz + 0.5),
+                        intensity=1.28,
+                        attenuation=0.055,
+                        radius=14.5,
+                        color=(255, 232, 160),
+                    )
+                )
+            else:  # lava
+                pulse = 1.0 + 0.07 * math.sin(self._elapsed * 5.0 + bx + bz)
+                dyn_lights.append(
+                    PointLight(
+                        position=(bx + 0.5, by + 0.85, bz + 0.5),
+                        intensity=1.08 * pulse,
+                        attenuation=0.085,
+                        radius=11.0,
+                        color=(255, 138, 48),
+                    )
+                )
+
+        self.renderer.dynamic_lights = dyn_lights
+
+        # Subtle rising warm sparks above nearby placed Torches
+        self._torch_fx_timer += dt
+        if self._torch_fx_timer >= 0.24:
+            self._torch_fx_timer = 0.0
+            for bx, by, bz, kind in self._cached_emitter_blocks[:6]:
+                if kind == "torch":
+                    self._emit_3d_fx((bx + 0.5, by + 0.85, bz + 0.5), (255, 186, 52), count=2, shockwave=False)
+
+    def attack_targeted_mob(self) -> bool:
+        """Attempt first-person melee strike against a Mob within 3.8 blocks. Returns True if hit."""
+        if not self.mob_manager.enabled:
+            return False
+        mob, dist = self.mob_manager.raycast_mob(self.camera.position, self.camera.forward, max_dist=3.8)
+        if mob is None:
+            return False
+        # Do not hit mobs through solid blocks that are closer than the mob
+        if self.current_hit is not None and self.current_hit.distance + 0.25 < dist:
+            return False
+
+        self._hand_swing_timer = 0.22
+        fwd = self.camera.forward
+        mx, my, mz = mob.body.aabb.x, mob.body.aabb.min_y + 0.7, mob.body.aabb.z
+        defeated = mob.take_damage(4.0, knock_dx=float(fwd[0]), knock_dz=float(fwd[2]))
+        self.play_sfx(self.sound_break)
+        self._emit_3d_fx((mx, my, mz), (235, 72, 72) if not defeated else (255, 224, 130), count=14 if defeated else 8, shockwave=defeated)
+        if defeated:
+            drop_id = mob.drop_item_id()
+            self._spawn_dropped_item(drop_id, mx, my, mz)
+            if mob.species == "pig" and self.player_hp < self.player_max_hp:
+                self.player_hp = min(self.player_max_hp, self.player_hp + 4.0)
+                self.show_toast("Restored +2 Hearts!", color=(248, 113, 113), duration=1.5)
+        return True
+
+    def damage_player(self, amount: float, reason: str = "") -> None:
+        """Apply Survival damage to the player (ignored in Creative Fly and AI modes)."""
+        if self.fly_mode or not self.mode_game.get("Player") or self.game_over:
+            return
+        self.player_hp = max(0.0, self.player_hp - float(amount))
+        self._player_hurt_timer = 0.32
+        self._out_of_combat_timer = 0.0
+        self.screen_shake.trigger(intensity=5.5, duration=0.18)
+        self.play_sfx(self.sound_break)
+        if reason:
+            self.show_toast(reason, color=(248, 113, 113), duration=1.4)
+        if self.player_hp <= 0.0:
+            self.play_sfx(self.sound_gameover)
+            self.change_mains({"main": 1})
 
     def _cycle_time_of_day(self) -> None:
         stops = (0.04, 0.25, 0.495, 0.76)
@@ -639,8 +872,12 @@ class PyForgeCraftGame(Interface):
             self._toast_timer = max(0.0, self._toast_timer - dt)
 
         self.sky_dome.update(dt)
-        self.sky_dome.sync_lighting(self.renderer.light, self.renderer.fog)
+        pal = self.sky_dome.sync_lighting(self.renderer.light, self.renderer.fog)
         self._animate_crystals(dt)
+        MC_TEXTURES.animate_liquids(self.world.atlas, self._elapsed)
+
+        if self._player_hurt_timer > 0.0:
+            self._player_hurt_timer = max(0.0, self._player_hurt_timer - dt)
 
         self.world.update_chunks_around(
             self.body.aabb.x,
@@ -684,11 +921,60 @@ class PyForgeCraftGame(Interface):
         eye_pos = self.body.eye_position
         bob_y = math.sin(self._walk_bob_phase * 2.0) * 0.045 * self._walk_bob_amp
         self.camera.position = (float(eye_pos[0]), float(eye_pos[1]) + bob_y, float(eye_pos[2]))
-        self.current_hit = self.world.raycast(self.camera.position, self.camera.forward, max_distance=8.0, skip_non_solid=True)
+        self.current_hit = self._raycast_target_block(max_distance=8.0)
 
         self._update_progressive_mining(dt)
         self._update_dropped_items(dt)
         self._check_crystal_pickups()
+        self._refresh_dynamic_lights(dt)
+
+        # Survival vitals: underwater oxygen, lava burn, natural HP regeneration, and 3D Mobs!
+        if self.mode_game.get("Player"):
+            head_in_water = self._is_point_in_liquid(self.camera.x, self.camera.y, self.camera.z) and not self._is_point_in_lava(self.camera.x, self.camera.y, self.camera.z)
+            if head_in_water and not fly_mode:
+                self.player_air = max(0.0, self.player_air - dt)
+                if self.player_air <= 0.0:
+                    self._drown_tick += dt
+                    if self._drown_tick >= 1.0:
+                        self._drown_tick = 0.0
+                        self.damage_player(2.0, reason="Low Oxygen!")
+            else:
+                self.player_air = min(self.player_max_air, self.player_air + dt * 3.5)
+                self._drown_tick = 0.0
+
+            if self._is_point_in_lava(self.body.aabb.x, self.body.aabb.min_y + 0.35, self.body.aabb.z) and not fly_mode:
+                self._lava_tick += dt
+                if self._lava_tick >= 0.65:
+                    self._lava_tick = 0.0
+                    self.damage_player(3.0, reason="Burning in Lava!")
+            else:
+                self._lava_tick = 0.0
+
+            # Gentle HP regeneration after 5s out of combat
+            self._out_of_combat_timer += dt
+            if not fly_mode and self.player_hp < self.player_max_hp and self._out_of_combat_timer >= 5.0:
+                self._player_regen_timer += dt
+                if self._player_regen_timer >= 3.5:
+                    self._player_regen_timer = 0.0
+                    self.player_hp = min(self.player_max_hp, self.player_hp + 1.0)
+
+            mob_ev = self.mob_manager.update(
+                dt,
+                self.world,
+                self.scene,
+                self.body.position,
+                day_factor=float(pal.get("day_factor", 1.0)),
+                night_factor=float(pal.get("night_factor", 0.0)),
+                water_level=int(self._biome_preset.get("water_level", 6)),
+                is_nether=bool(self._biome_preset.get("nether", False)),
+                player_vulnerable=not fly_mode,
+            )
+            if mob_ev["damage_player"] > 0.0:
+                self.damage_player(mob_ev["damage_player"])
+            for bx, by, bz in mob_ev["burn_positions"]:
+                self._emit_3d_fx((bx, by, bz), (255, 140, 36), count=3, shockwave=False)
+            for dx, dy, dz, drop_id in mob_ev["killed_drops"]:
+                self._spawn_dropped_item(drop_id, dx, dy, dz)
 
         if self.body.aabb.y < -6.5:
             self.fell_into_void = True
@@ -791,11 +1077,12 @@ class PyForgeCraftGame(Interface):
                 elif not self.controller.mouse_captured:
                     self.controller.set_mouse_capture(True)
                 elif event.button == 1:
-                    if self.fly_mode:
-                        self.break_targeted_block()
-                    else:
-                        self._mining_held = True
-                        self._hand_swing_timer = 0.20
+                    if not self.attack_targeted_mob():
+                        if self.fly_mode:
+                            self.break_targeted_block()
+                        else:
+                            self._mining_held = True
+                            self._hand_swing_timer = 0.20
                 elif event.button == 3:
                     self.place_targeted_block()
             elif event.type == MOUSEBUTTONUP and event.button == 1:
@@ -1077,6 +1364,8 @@ class PyForgeCraftGame(Interface):
             self.chunk_load_radius,
             self.score,
             len(self.dropped_items),
+            len(self.mob_manager.mobs),
+            len(self.renderer.dynamic_lights),
         )
 
         if self._hud_cache_surf is not None and self._hud_cache_timer < 0.12 and self._hud_cache_key == key:
@@ -1100,7 +1389,7 @@ class PyForgeCraftGame(Interface):
         lines = (
             (f"{mode_tag}  |  FPS: {self.clock.get_fps():.0f} ({backend_tag})  |  Sky: {time_lbl} [T]", self.SKYBLUE, 6),
             (f"XYZ: ({px:.1f}, {py:.1f}, {pz:.1f})  |  Chunks: {chunk_count}  |  {mid_metric}", self.GOLDEN, 30),
-            (f"Biome: {live_biome}  |  Faces: {self.renderer.last_rendered_faces}  |  Drops: {len(self.dropped_items)}", self.WHITE, 52),
+            (f"Biome: {live_biome}  |  Faces: {self.renderer.last_rendered_faces}  |  Mobs: {len(self.mob_manager.mobs)}", self.WHITE, 52),
         )
         rendered = [
             (self.font_small.render(text, True, (8, 12, 22)), self.font_small.render(text, True, col), ly)
@@ -1117,6 +1406,67 @@ class PyForgeCraftGame(Interface):
 
         self._hud_cache_surf = surf
         return surf
+
+    def _draw_survival_vitals(self, hotbar_pos: tuple[int, int], hotbar_w: int) -> None:
+        """Draw classic Minecraft 10 Red Hearts & Underwater Oxygen Bubbles cleanly above the hotbar."""
+        if self.fly_mode or not self.mode_game.get("Player"):
+            return
+
+        # Brief crimson screen flash when taking damage
+        if self._player_hurt_timer > 0.0:
+            alpha = int(min(115, self._player_hurt_timer * 340.0))
+            hurt_s = pygame.Surface((self.WIDTH, self.HEIGHT), pygame.SRCALPHA)
+            hurt_s.fill((220, 24, 32, alpha))
+            self.screen.blit(hurt_s, (0, 0))
+
+        bar_left = (self.WIDTH - 480) // 2
+        bar_right = bar_left + 480
+        vy = hotbar_pos[1] - 18
+
+        # 10 Pixel-Art Red Hearts on left side above hotbar
+        hp_val = self.player_hp
+        for i in range(10):
+            hx = bar_left + i * 17
+            # Outer black heart silhouette
+            pts = (
+                (hx + 7, vy + 13),
+                (hx + 1, vy + 7),
+                (hx + 1, vy + 3),
+                (hx + 4, vy + 1),
+                (hx + 7, vy + 4),
+                (hx + 10, vy + 1),
+                (hx + 13, vy + 3),
+                (hx + 13, vy + 7),
+            )
+            pygame.draw.polygon(self.screen, (20, 14, 18), pts)
+            inner_l = ((hx + 7, vy + 11), (hx + 2, vy + 6), (hx + 2, vy + 4), (hx + 4, vy + 2), (hx + 7, vy + 5))
+            inner_r = ((hx + 7, vy + 11), (hx + 7, vy + 5), (hx + 10, vy + 2), (hx + 12, vy + 4), (hx + 12, vy + 6))
+            need_full = (i + 1) * 2.0
+            need_half = i * 2.0 + 1.0
+            if hp_val >= need_full - 0.05:
+                pygame.draw.polygon(self.screen, (232, 34, 42), inner_l)
+                pygame.draw.polygon(self.screen, (208, 24, 34), inner_r)
+                pygame.draw.rect(self.screen, (255, 168, 174), (hx + 3, vy + 3, 2, 2))
+            elif hp_val >= need_half - 0.05:
+                pygame.draw.polygon(self.screen, (232, 34, 42), inner_l)
+                pygame.draw.polygon(self.screen, (48, 34, 40), inner_r)
+                pygame.draw.rect(self.screen, (255, 168, 174), (hx + 3, vy + 3, 2, 2))
+            else:
+                pygame.draw.polygon(self.screen, (48, 34, 40), inner_l)
+                pygame.draw.polygon(self.screen, (40, 28, 34), inner_r)
+
+        # 10 Underwater Cyan Oxygen Bubbles on right side when submerged!
+        if self.player_air < self.player_max_air - 0.05:
+            bubbles = int(math.ceil((self.player_air / max(0.1, self.player_max_air)) * 10.0))
+            for i in range(10):
+                bx = bar_right - 14 - i * 15
+                by = vy + 7
+                if i < bubbles:
+                    pygame.draw.circle(self.screen, (14, 36, 68), (bx, by), 6)
+                    pygame.draw.circle(self.screen, (56, 189, 248), (bx, by), 5)
+                    pygame.draw.circle(self.screen, (214, 246, 255), (bx - 2, by - 2), 2)
+                else:
+                    pygame.draw.circle(self.screen, (24, 42, 62), (bx, by), 5, 1)
 
     def _draw_hotbar_and_hud(self) -> None:
         if not self.inventory_open:
@@ -1143,9 +1493,10 @@ class PyForgeCraftGame(Interface):
         # 3. Cached top-left telemetry HUD
         self.screen.blit(self._get_cached_telemetry_hud(), (10, 10))
 
-        # 4. Cached 9-Slot Minecraft Isometric Textured Hotbar (hidden when Inventory modal covers it)
+        # 4. Cached 9-Slot Minecraft Isometric Textured Hotbar + Survival Hearts/Oxygen
         if self.mode_game.get("Player") and not self.inventory_open:
             hotbar_surf, hotbar_pos = self._get_cached_hotbar()
+            self._draw_survival_vitals(hotbar_pos, hotbar_surf.get_width())
             self.screen.blit(hotbar_surf, hotbar_pos)
 
         # 5. Interactive Inventory & Crafting Bench overlay ([E])

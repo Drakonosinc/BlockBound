@@ -443,6 +443,139 @@ def _make_crack_stages() -> list[Texture2D]:
     return stages
 
 
+def _make_torch_side() -> Texture2D:
+    """Solid 16x16 texture wrapping the 3D Torch mesh stick (oak wood + charred collar + flame tip)."""
+    arr = _make_noise_rgb((134, 96, 52), spread=12, seed=155)
+    # Dark wood vertical grain edges
+    arr[:, 0:2] = (92, 64, 34)
+    arr[:, 14:16] = (92, 64, 34)
+    # Charred coal ring
+    arr[4:6, :] = (44, 36, 30)
+    # Bright orange-yellow glowing flame top band
+    arr[2:4, :] = (255, 168, 38)
+    arr[0:2, :] = (255, 232, 112)
+    arr[0:2, 4:12] = (255, 252, 210)
+    return Texture2D(arr)
+
+
+def _make_torch_top() -> Texture2D:
+    """Glowing yellow-white flame cap for top of the 3D Torch mesh."""
+    arr = np.full((16, 16, 3), (255, 196, 54), dtype=np.uint8)
+    arr[3:13, 3:13] = (255, 246, 168)
+    arr[5:11, 5:11] = (255, 254, 224)
+    return Texture2D(arr)
+
+
+def _make_transparent_marker() -> Texture2D:
+    """Invisible 2x2 RGBA cutout texture for non-cube voxel markers rendered as real 3D meshes (e.g. Torches)."""
+    return Texture2D(np.zeros((2, 2, 4), dtype=np.uint8))
+
+
+def _make_wool() -> Texture2D:
+    rng = _rng_grid(151)
+    arr = _make_noise_rgb((232, 228, 220), spread=14, seed=151)
+    tufts = rng.random((16, 16)) < 0.25
+    arr[tufts] = (198, 194, 186)
+    return Texture2D(arr)
+
+
+def _make_water_frames() -> list[np.ndarray]:
+    """Pre-bake 8 seamlessly scrolling & shimmering 16x16 water animation frames."""
+    base = _make_water().rgb.copy()
+    frames: list[np.ndarray] = []
+    for f in range(8):
+        shift_x = f * 2
+        shift_y = f
+        rolled = np.roll(np.roll(base, shift_y, axis=0), shift_x, axis=1).astype(np.int16)
+        wave = int(round(6.0 * np.sin(f * np.pi * 0.25)))
+        rolled[:, :, 1] += wave
+        rolled[:, :, 2] += wave
+        # Moving sparkle highlights
+        sy = (f * 2 + 3) % 16
+        sx = (f * 3 + 1) % 16
+        rolled[sy, sx : min(16, sx + 3)] = np.array([128, 202, 255])
+        frames.append(_clamp_rgb(rolled))
+    return frames
+
+
+def _make_lava_frames() -> list[np.ndarray]:
+    """Pre-bake 8 bubbling 16x16 molten lava animation frames."""
+    base = _make_lava().rgb.copy()
+    frames: list[np.ndarray] = []
+    for f in range(8):
+        rolled = np.roll(np.roll(base, f, axis=0), (f * 2) % 16, axis=1).astype(np.int16)
+        pulse = int(round(14.0 * np.sin(f * np.pi * 0.25)))
+        rolled[:, :, 0] += pulse
+        rolled[:, :, 1] += pulse // 2
+        frames.append(_clamp_rgb(rolled))
+    return frames
+
+
+def _make_sheep_face() -> Texture2D:
+    arr = _make_noise_rgb((228, 206, 186), spread=7, seed=201)
+    # Fluffy white wool forehead & side trim
+    arr[0:4, :] = _make_noise_rgb((238, 238, 240), spread=8, seed=202)[0:4, :]
+    arr[4:7, 0:2] = (232, 232, 236)
+    arr[4:7, 14:16] = (232, 232, 236)
+    # Classic Minecraft sheep wide eyes (white sclera + dark pupils)
+    arr[7:10, 2:6] = (248, 248, 252)
+    arr[7:10, 4:6] = (34, 30, 32)
+    arr[7:10, 10:14] = (248, 248, 252)
+    arr[7:10, 10:12] = (34, 30, 32)
+    # Cute pink nose/mouth
+    arr[11:14, 5:11] = (218, 168, 168)
+    arr[13:15, 6:10] = (176, 126, 126)
+    return Texture2D(arr)
+
+
+def _make_pig_skin() -> Texture2D:
+    return Texture2D(_make_noise_rgb((242, 164, 168), spread=10, seed=203))
+
+
+def _make_pig_face() -> Texture2D:
+    arr = _make_noise_rgb((242, 164, 168), spread=9, seed=204)
+    # Eyes
+    arr[6:9, 1:5] = (250, 250, 252)
+    arr[6:9, 1:3] = (26, 22, 24)
+    arr[6:9, 11:15] = (250, 250, 252)
+    arr[6:9, 13:15] = (26, 22, 24)
+    # Classic Minecraft protruding pig snout with nostrils
+    arr[9:14, 4:12] = (248, 178, 182)
+    arr[9, 4:12] = (210, 132, 138)
+    arr[13, 4:12] = (210, 132, 138)
+    arr[10:13, 5:7] = (118, 56, 62)
+    arr[10:13, 9:11] = (118, 56, 62)
+    return Texture2D(arr)
+
+
+def _make_zombie_skin() -> Texture2D:
+    return Texture2D(_make_noise_rgb((82, 134, 68), spread=12, seed=205))
+
+
+def _make_zombie_face() -> Texture2D:
+    arr = _make_noise_rgb((82, 134, 68), spread=12, seed=206)
+    # Darker undead hair top
+    arr[0:3, :] = (54, 92, 46)
+    arr[3, 0:3] = (54, 92, 46)
+    arr[3, 13:16] = (54, 92, 46)
+    # Hollow dark zombie eyes
+    arr[6:9, 2:6] = (20, 28, 18)
+    arr[6:9, 10:14] = (20, 28, 18)
+    # Subtle dark brow & mouth
+    arr[11:13, 5:11] = (46, 78, 38)
+    return Texture2D(arr)
+
+
+def _make_zombie_shirt() -> Texture2D:
+    arr = _make_noise_rgb((36, 152, 162), spread=10, seed=207)
+    arr[0:2, 5:11] = (72, 118, 60)  # torn neckline
+    return Texture2D(arr)
+
+
+def _make_zombie_pants() -> Texture2D:
+    return Texture2D(_make_noise_rgb((54, 52, 118), spread=10, seed=208))
+
+
 class MinecraftTexturePack:
     """
     Procedural 16x16 authentic Minecraft-style pixel-art texture & VoxelMaterial registry.
@@ -459,6 +592,7 @@ class MinecraftTexturePack:
         self.tex_cobble = _make_cobblestone()
         self.tex_coal_ore = _make_ore(self.tex_stone.rgb, (34, 34, 38), (58, 58, 64), seed=131)
         self.tex_iron_ore = _make_ore(self.tex_stone.rgb, (210, 174, 142), (238, 208, 176), seed=132)
+        self.tex_gold_ore = _make_ore(self.tex_stone.rgb, (238, 194, 48), (255, 240, 128), seed=134)
         self.tex_diamond_ore = _make_ore(self.tex_stone.rgb, (76, 224, 238), (196, 252, 255), seed=133)
         self.tex_oak_log_side = _make_oak_log_side(dark_bark=False)
         self.tex_oak_log_top = _make_oak_log_top(dark_bark=False)
@@ -470,20 +604,38 @@ class MinecraftTexturePack:
         self.tex_sand = _make_sand()
         self.tex_sandstone_side = _make_sandstone_side()
         self.tex_water = _make_water()
+        self.water_frames: list[np.ndarray] = _make_water_frames()
         self.tex_glass = _make_glass()
         self.tex_glowstone = _make_glowstone()
+        self.tex_torch_side = _make_torch_side()
+        self.tex_torch_top = _make_torch_top()
+        self.tex_transparent_marker = _make_transparent_marker()
+        self.tex_wool = _make_wool()
         self.tex_cactus_side = _make_cactus_side()
         self.tex_bedrock = _make_bedrock()
         self.tex_netherrack = _make_netherrack()
         self.tex_lava = _make_lava()
+        self.lava_frames: list[np.ndarray] = _make_lava_frames()
+        self._last_anim_frame: int = -1
         self.tex_crafting_top = _make_crafting_top()
         self.tex_crafting_side = _make_crafting_side(self.tex_oak_planks.rgb)
         self.tex_bricks = _make_bricks()
         self.tex_stone_bricks = _make_stone_bricks()
         self.tex_bookshelf_side = _make_bookshelf_side(self.tex_oak_planks.rgb)
         self.tex_iron_block = _make_metal_block((216, 220, 226), (246, 250, 255), (144, 150, 162), seed=125)
+        self.tex_gold_block = _make_metal_block((242, 200, 56), (255, 244, 150), (176, 132, 24), seed=127)
         self.tex_diamond_block = _make_metal_block((90, 226, 232), (206, 252, 255), (42, 152, 168), seed=126)
         self.CRACK_TEXTURES: list[Texture2D] = _make_crack_stages()
+
+        # Phase 3 Mob Textures (16x16 authentic blocky mobs!)
+        self.tex_sheep_wool = self.tex_wool
+        self.tex_sheep_face = _make_sheep_face()
+        self.tex_pig_skin = _make_pig_skin()
+        self.tex_pig_face = _make_pig_face()
+        self.tex_zombie_skin = _make_zombie_skin()
+        self.tex_zombie_face = _make_zombie_face()
+        self.tex_zombie_shirt = _make_zombie_shirt()
+        self.tex_zombie_pants = _make_zombie_pants()
 
         # Ready-to-use PyForge3D VoxelMaterials
         self.GRASS = VoxelMaterial(
@@ -662,6 +814,34 @@ class MinecraftTexturePack:
             bottom_texture=self.tex_diamond_block,
             name="Diamond Block",
         )
+        self.GOLD_ORE = VoxelMaterial(
+            top_texture=self.tex_gold_ore,
+            side_texture=self.tex_gold_ore,
+            bottom_texture=self.tex_gold_ore,
+            name="Gold Ore",
+        )
+        self.GOLD_BLOCK = VoxelMaterial(
+            top_texture=self.tex_gold_block,
+            side_texture=self.tex_gold_block,
+            bottom_texture=self.tex_gold_block,
+            name="Gold Block",
+        )
+        self.WOOL = VoxelMaterial(
+            top_texture=self.tex_wool,
+            side_texture=self.tex_wool,
+            bottom_texture=self.tex_wool,
+            name="White Wool",
+        )
+        self.TORCH = VoxelMaterial(
+            top=(255, 206, 56),
+            side=(158, 118, 66),
+            top_texture=self.tex_transparent_marker,
+            side_texture=self.tex_transparent_marker,
+            bottom_texture=self.tex_transparent_marker,
+            solid=False,
+            emissive=0.72,
+            name="Torch",
+        )
 
         # Canonical string ID registry for inventory, crafting, drops, and world save/load!
         self.MATERIALS_BY_ID: dict[str, VoxelMaterial] = {
@@ -681,8 +861,11 @@ class MinecraftTexturePack:
             "glass": self.GLASS,
             "coal_ore": self.COAL_ORE,
             "iron_ore": self.IRON_ORE,
+            "gold_ore": self.GOLD_ORE,
             "diamond_ore": self.DIAMOND_ORE,
             "glowstone": self.GLOWSTONE,
+            "torch": self.TORCH,
+            "wool": self.WOOL,
             "cactus": self.CACTUS,
             "bedrock": self.BEDROCK,
             "netherrack": self.NETHERRACK,
@@ -692,14 +875,17 @@ class MinecraftTexturePack:
             "stone_bricks": self.STONE_BRICKS,
             "bookshelf": self.BOOKSHELF,
             "iron_block": self.IRON_BLOCK,
+            "gold_block": self.GOLD_BLOCK,
             "diamond_block": self.DIAMOND_BLOCK,
         }
         self.ID_BY_MATERIAL: dict[VoxelMaterial, str] = {m: k for k, m in self.MATERIALS_BY_ID.items()}
 
         # Realistic Minecraft survival break times in seconds
         self.HARDNESS_BY_ID: dict[str, float] = {
+            "torch": 0.14,
             "oak_leaves": 0.25,
             "spruce_leaves": 0.25,
+            "wool": 0.28,
             "glass": 0.30,
             "sand": 0.35,
             "dirt": 0.38,
@@ -720,7 +906,9 @@ class MinecraftTexturePack:
             "bricks": 1.00,
             "coal_ore": 1.00,
             "iron_ore": 1.25,
+            "gold_ore": 1.35,
             "iron_block": 1.35,
+            "gold_block": 1.45,
             "diamond_ore": 1.55,
             "diamond_block": 1.65,
             "bedrock": 9999.0,
@@ -766,6 +954,17 @@ class MinecraftTexturePack:
         mat = self.MATERIALS_BY_ID.get(block_id)
         return mat.name if mat is not None and mat.name else block_id.replace("_", " ").title()
 
+    def animate_liquids(self, atlas, elapsed: float) -> bool:
+        """Update Water & Lava textures in-place inside `atlas` at ~6 Hz (zero chunk rebuilds!)."""
+        frame = int(elapsed * 6.0) % len(self.water_frames)
+        if frame == self._last_anim_frame:
+            return False
+        self._last_anim_frame = frame
+        if atlas is not None and hasattr(atlas, "update_texture"):
+            atlas.update_texture(self.tex_water, self.water_frames[frame])
+            atlas.update_texture(self.tex_lava, self.lava_frames[frame])
+        return True
+
     def render_isometric_icon(self, material: VoxelMaterial, size: int = 38) -> pygame.Surface:
         """
         Project the material's real 16x16 top & side textures onto an authentic 3D isometric Minecraft mini-cube!
@@ -778,6 +977,30 @@ class MinecraftTexturePack:
 
         s = max(16, int(size))
         surf = pygame.Surface((s, s), pygame.SRCALPHA)
+
+        # Custom iconic 2D Minecraft Torch sprite for hotbar, inventory, and first-person held hand!
+        if material is self.TORCH:
+            pw = max(2, int(s * 0.18))
+            cx_i = s // 2 - pw // 2
+            stick_top = int(s * 0.34)
+            stick_h = int(s * 0.56)
+            # Outer dark pixel border + wooden stick
+            pygame.draw.rect(surf, (46, 30, 14), (cx_i - 1, stick_top - 1, pw + 2, stick_h + 2))
+            pygame.draw.rect(surf, (148, 108, 58), (cx_i, stick_top, pw, stick_h))
+            pygame.draw.rect(surf, (112, 78, 40), (cx_i + pw // 2, stick_top, pw - pw // 2, stick_h))
+            # Charred collar
+            collar_h = max(2, int(s * 0.08))
+            pygame.draw.rect(surf, (48, 38, 30), (cx_i, stick_top, pw, collar_h))
+            # Warm glow halo + bright flickering flame tip
+            flame_h = int(s * 0.24)
+            flame_y = max(2, stick_top - flame_h + 2)
+            pygame.draw.circle(surf, (255, 168, 38, 95), (s // 2, flame_y + flame_h // 2), int(s * 0.24))
+            pygame.draw.rect(surf, (255, 142, 26), (cx_i - 1, flame_y + 1, pw + 2, flame_h))
+            pygame.draw.rect(surf, (255, 214, 58), (cx_i, flame_y, pw, max(2, flame_h - 2)))
+            pygame.draw.rect(surf, (255, 250, 206), (cx_i + 1, flame_y + 2, max(2, pw - 2), max(2, flame_h // 2)))
+            self._iso_cache[key] = surf
+            return surf
+
         cx = s * 0.5
         cy = s * 0.5
         rx = s * 0.43
