@@ -13,6 +13,7 @@ from .Inventory import (
     BACKPACK_SLOTS,
     CHEST_SLOTS,
     CRAFTING_RECIPES,
+    ENCHANTMENT_DEFS,
     HOTBAR_SLOTS,
     MAX_STACK_SIZE,
     SMELTING_RECIPES,
@@ -22,6 +23,7 @@ from .Inventory import (
     DroppedItem3D,
     ItemStack,
     SurvivalInventory,
+    can_enchant_item,
 )
 from .MinecraftTextures import MC_TEXTURES, MinecraftTexturePack
 from .Mobs import Arrow3D, Mob3D, MobManager
@@ -33,6 +35,7 @@ __all__ = [
     "BIOME_PRESETS",
     "CHEST_SLOTS",
     "CRAFTING_RECIPES",
+    "ENCHANTMENT_DEFS",
     "HOTBAR_BLOCKS",
     "HOTBAR_SLOTS",
     "LIGHTING_PRESETS",
@@ -55,4 +58,5 @@ __all__ = [
     "MobManager",
     "SurvivalInventory",
     "WorldSaveManager",
+    "can_enchant_item",
 ]

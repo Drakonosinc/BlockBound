@@ -21,6 +21,7 @@ class ItemStack:
     count: int = 1
     durability: int | None = None
     max_durability: int | None = None
+    enchantment: str | None = None
 
     def __post_init__(self) -> None:
         if self.max_durability is None:
@@ -58,7 +59,10 @@ class ItemStack:
 
     @property
     def armor_defense(self) -> int:
-        return MC_TEXTURES.get_armor_defense(self.item_id)
+        base = MC_TEXTURES.get_armor_defense(self.item_id)
+        if base > 0 and self.enchantment == "protection":
+            return base + 2
+        return base
 
     @property
     def is_bow(self) -> bool:
@@ -66,12 +70,44 @@ class ItemStack:
         return m is not None and m.get("kind") == "bow"
 
     @property
+    def is_hoe(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("tool_type") == "hoe"
+
+    @property
+    def is_flint_steel(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("tool_type") == "flint_steel"
+
+    @property
+    def is_bucket(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("kind") == "bucket"
+
+    @property
+    def is_seed(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("kind") == "seed"
+
+    @property
+    def is_enchanted(self) -> bool:
+        return bool(self.enchantment)
+
+    @property
+    def enchant_label(self) -> str:
+        for ed in ENCHANTMENT_DEFS:
+            if ed["id"] == self.enchantment:
+                return str(ed["name"])
+        return ""
+
+    @property
     def max_stack(self) -> int:
         return MC_TEXTURES.get_max_stack(self.item_id)
 
     @property
     def name(self) -> str:
-        return MC_TEXTURES.get_display_name(self.item_id)
+        base = MC_TEXTURES.get_display_name(self.item_id)
+        return f"{base} [{self.enchant_label}]" if self.is_enchanted else base
 
     @property
     def durability_ratio(self) -> float:
@@ -80,11 +116,35 @@ class ItemStack:
         return max(0.0, min(1.0, self.durability / self.max_durability))
 
     def damage_tool(self, amount: int = 1) -> bool:
-        """Reduce durability by `amount`. Returns True if the tool broke (durability <= 0)."""
+        """Reduce durability by `amount` (respecting Unbreaking enchantment). Returns True if broke."""
         if self.durability is None or self.max_durability is None:
+            return False
+        if self.enchantment == "unbreaking" and random.random() < 0.50:
             return False
         self.durability -= int(amount)
         return self.durability <= 0
+
+
+ENCHANTMENT_DEFS: list[dict] = [
+    {"id": "efficiency", "name": "Efficiency I", "cost": 2, "desc": "+45% Mining Speed (Pickaxe/Axe)", "targets": ("pickaxe", "axe")},
+    {"id": "sharpness", "name": "Sharpness I", "cost": 2, "desc": "+3.5 Melee Damage (Sword/Axe)", "targets": ("sword", "axe")},
+    {"id": "power", "name": "Power I", "cost": 2, "desc": "+4.0 Arrow Damage (Bow)", "targets": ("bow",)},
+    {"id": "unbreaking", "name": "Unbreaking I", "cost": 2, "desc": "50% No Wear (Tools/Weapons/Armor)", "targets": ("pickaxe", "axe", "sword", "bow", "hoe", "armor")},
+    {"id": "protection", "name": "Protection I", "cost": 3, "desc": "+2 Bonus Defense (Any Armor)", "targets": ("armor",)},
+]
+
+
+def can_enchant_item(stack: ItemStack | None, ench_def: dict) -> bool:
+    """Return True if `stack` is eligible for `ench_def`."""
+    if stack is None or not stack.is_tool:
+        return False
+    if stack.enchantment == ench_def["id"]:
+        return False
+    targets = ench_def.get("targets", ())
+    if stack.is_armor:
+        return "armor" in targets
+    meta = stack.meta or {}
+    return str(meta.get("tool_type", "")) in targets
 
 
 @dataclass(frozen=True)
@@ -107,6 +167,13 @@ CRAFTING_RECIPES: list[CraftingRecipe] = [
     CraftingRecipe("Storage Chest", "chest", 1, (("oak_planks", 8),)),
     CraftingRecipe("Oak Door", "oak_door", 2, (("oak_planks", 6),)),
     CraftingRecipe("Red Bed", "bed", 1, (("wool", 2), ("oak_planks", 3))),
+    CraftingRecipe("TNT Explosive", "tnt", 2, (("coal_ore", 2), ("sand", 2))),
+    CraftingRecipe("Enchanting Table", "enchanting_table", 1, (("diamond", 2), ("stone_bricks", 4), ("bookshelf", 1))),
+    CraftingRecipe("Iron Hoe", "iron_hoe", 1, (("iron_ingot", 2), ("oak_planks", 2))),
+    CraftingRecipe("Flint & Steel", "flint_steel", 1, (("iron_ingot", 1), ("cobblestone", 1))),
+    CraftingRecipe("Iron Bucket", "bucket", 1, (("iron_ingot", 3),)),
+    CraftingRecipe("Fresh Bread", "bread", 1, (("wheat", 3),)),
+    CraftingRecipe("Golden Apple", "golden_apple", 1, (("apple", 1), ("gold_ingot", 2))),
     CraftingRecipe("Hunting Bow", "bow", 1, (("oak_planks", 3), ("oak_log", 1))),
     CraftingRecipe("Arrows", "arrow", 6, (("oak_planks", 2), ("cobblestone", 1))),
     CraftingRecipe("Wooden Pickaxe", "wood_pickaxe", 1, (("oak_planks", 3), ("oak_log", 1))),
@@ -157,6 +224,8 @@ def _serialize_slot_list(slots: list[ItemStack | None]) -> list[dict | None]:
             if st.durability is not None and st.max_durability is not None:
                 rec["durability"] = int(st.durability)
                 rec["max_durability"] = int(st.max_durability)
+            if st.enchantment:
+                rec["enchantment"] = str(st.enchantment)
             out.append(rec)
     return out
 
@@ -172,7 +241,8 @@ def _deserialize_slot_list(data: list[dict | None], capacity: int) -> list[ItemS
             cnt = max(1, min(max_s, int(entry["count"])))
             dur = int(entry["durability"]) if "durability" in entry and entry["durability"] is not None else None
             mdur = int(entry["max_durability"]) if "max_durability" in entry and entry["max_durability"] is not None else None
-            slots[idx] = ItemStack(item_id=iid, count=cnt, durability=dur, max_durability=mdur)
+            ench = str(entry["enchantment"]) if entry.get("enchantment") else None
+            slots[idx] = ItemStack(item_id=iid, count=cnt, durability=dur, max_durability=mdur, enchantment=ench)
     return slots
 
 
@@ -253,6 +323,7 @@ class SurvivalInventory:
             ("iron_ore", 4),
             ("gold_ore", 2),
             ("diamond_ore", 4),
+            ("wheat_seeds", 4),
         ]
         for idx, (iid, cnt) in enumerate(starter):
             if idx < TOTAL_SLOTS:

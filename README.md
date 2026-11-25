@@ -17,18 +17,16 @@
 
 ## ✨ Gameplay Features
 
-- **Infinite Procedural Biomes & 3D Caves**: Seamless streaming chunks across Oak Forest, Birch Plains, Desert, Snowy Taiga, Archipelago Lakes, and Volcanic Nether with trilinear 3D underground cave networks, Coal/Iron/Gold/Diamond ores, and animated Water & Lava.
-- **Full Survival Loop**: Progressive 10-stage mining cracks, magnetic 3D spinning item drops, 27-slot Survival Inventory, paginated Crafting Bench, **Health (10 Hearts)**, **Hunger (10 Drumsticks)**, **Armor (10 Shields)**, and **Underwater Oxygen (10 Bubbles)**.
+- **Infinite Procedural Biomes, 3D Caves & Structures**: Seamless streaming chunks across Oak Forest, Plains, Desert, Snowy Peaks, Archipelago Lakes, and Volcanic Nether with trilinear 3D cave networks, Coal/Iron/Gold/Diamond ores, animated Water & Lava, and discoverable **Woodland Outpost Cabins** & **Desert Shrines** stocked with Treasure Chests.
+- **Dynamic Weather (`[G]`)**: Biome-aware Rain streaks, Snowy Peaks Snowflakes, and dramatic Thunderstorms with lightning flashes, procedural thunder rumble, accelerated crop growth, and rain extinguishing undead mobs.
+- **XP Levels & Arcane Enchanting Table**: Earn XP from mining ores, smelting, harvesting crops, and defeating mobs to fill the classic green XP bar and spend XP Levels at a placed **Enchanting Table** (*Efficiency*, *Sharpness*, *Power*, *Unbreaking*, *Protection*) with purple enchantment shimmer.
+- **Farming, TNT & Liquid Buckets**: Till Grass/Dirt with an **Iron Hoe** into moist **Farmland**, plant live 3-stage growing **Wheat** crops, bake **Fresh Bread** & **Golden Apples**, ignite chain-reaction **TNT Explosives**, and scoop/pour **Water & Lava Buckets**.
+- **Full Survival Loop**: Progressive 10-stage mining cracks, magnetic 3D spinning item drops, 27-slot Survival Inventory, paginated Crafting Bench, **Health (10 Hearts)**, **Hunger (10 Drumsticks)**, **Armor (10 Shields)**, **XP Bar**, and **Underwater Oxygen (10 Bubbles)**.
 - **Craftable Tools, Weapons & Wearable Armor**: Wood/Stone/Iron/Diamond Pickaxes, Iron Axe, Iron/Diamond Swords, **Bow & 3D Arrow Projectiles**, and **Iron / Diamond Armor Sets** (Helmet, Chestplate, Leggings, Boots) with real defense reduction & durability bars.
-- **Functional Interactive Blocks**:
-  - **Crafting Table** — Craft tools, armor, weapons, doors, beds, and building blocks.
-  - **Smelting Furnace** — Emits warm dynamic light and refines ores into ingots/diamonds, smelts glass/stone, and cooks porkchops.
-  - **Storage Chest** — Persistent 18-slot container synced with world saves.
-  - **Oak Door** — Right-click to toggle Open/Closed (walkable when open, blocks mobs when closed).
-  - **Red Bed** — Sets your Respawn Point and skips Night/Sunset straight to Dawn while restoring health.
+- **Functional Interactive Blocks**: **Crafting Table**, **Smelting Furnace** (dynamic light), **Storage Chest** (18 persistent slots), **Enchanting Table** (mystical light), **Oak Door** (open/close), **Red Bed** (sleep till Dawn + Respawn Point), and **TNT** (chain-reaction blast).
 - **Articulated 3D Mobs**: Peaceful **Sheep** and **Pigs** plus hostile **Zombies**, **Skeleton Archers** (shooting real 3D arrows), and **Creepers** (flashing fuse hiss + real 3D voxel-crater explosions!).
-- **Sprint, Live Minimap & Procedural Audio**: Sprint with dynamic FOV boost (`L-Shift`), toggleable top-right terrain minimap (`[M]`), and 100% NumPy-synthesized surface footsteps, combat/explosion SFX, and peaceful ambient audio.
-- **Resizable Window & Persistent World Saves (`v4`)**: Edge-to-edge maximizable window + `[F11]` fullscreen, and compact JSON Save/Load (`[F5]` / `[F9]`) persisting terrain edits, chests, armor, tool durability, hunger, HP, and bed respawn coordinates.
+- **Sprint, Live Minimap & Procedural Audio**: Sprint with dynamic FOV boost (`L-Shift`), toggleable top-right terrain minimap (`[M]`), and 100% NumPy-synthesized surface footsteps, combat/explosion/thunder/XP SFX, and peaceful ambient audio.
+- **Resizable Window & Persistent World Saves (`v5`)**: Edge-to-edge maximizable window + `[F11]` fullscreen, and compact JSON Save/Load (`[F5]` / `[F9]`) persisting terrain edits, chests, armor, enchantments, XP/level, weather, growing crops, tool durability, hunger, HP, and bed respawn coordinates.
 
 ---
 
@@ -41,9 +39,10 @@
 | **`Space`** | Jump / Swim up (Survival) / Ascend (Fly mode) |
 | **`Mouse`** | Look around freely (First-Person) |
 | **`Left Click`** | Progressive block mining (hold) / Melee attack mobs |
-| **`Right Click`** | Place block / Shoot Bow / Eat Food / Quick-equip Armor / Open Table, Furnace, Chest, Door, or Bed |
+| **`Right Click`** | Place block / Shoot Bow / Eat Food / Quick-equip Armor / Till Farmland / Plant Seeds / Scoop or Pour Bucket / Ignite TNT / Open Table, Furnace, Chest, Enchanting Table, Door, or Bed |
 | **`1` - `9` / Mouse Wheel** | Switch active Hotbar slot |
 | **`E`** | Open/Close **Inventory, Armor & Crafting Bench** |
+| **`G`** | Cycle **Dynamic Weather** (Clear / Rain & Snow / Thunderstorm) |
 | **`M`** | Toggle **Live 2D Minimap** |
 | **`T`** | Cycle Sky Time (Dawn / Day / Sunset / Night) |
 | **`F`** | Toggle **Creative Fly Mode** vs **Survival Mode** |

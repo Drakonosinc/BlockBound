@@ -150,6 +150,7 @@ class InfiniteBiomeGenerator:
         self.moist_noise = FractalNoise2D(seed=self.seed + 263, octaves=2, persistence=0.5, lacunarity=2.0, scale=40.0)
         self.cave_noise_a = PerlinNoise3D(seed=self.seed + 503)
         self.cave_noise_b = PerlinNoise3D(seed=self.seed + 709)
+        self.structure_chests: dict[tuple[int, int, int], str] = {}
 
     def get_biome_at(self, x: float, z: float) -> str:
         """Query the procedural biome name at any infinite world `(x, z)` coordinate."""
@@ -360,6 +361,85 @@ class InfiniteBiomeGenerator:
                         if feat_roll < tree_chance:
                             t_h = 3 + int(hash_2d(wx, wz, self.seed + 315) * 2.0)
                             self._place_oak_tree(world, wx, h + 1, wz, height=t_h)
+
+        # Phase 6: Deterministic Procedural Structures (Woodland Cabins & Desert Shrines with Loot Chests!)
+        # Placed strictly outside the spawn glade and self-contained within chunk local cells [1..5]
+        if not is_nether and cs >= 7 and (abs(cx) >= 2 or abs(cz) >= 2):
+            if float(hash_2d(cx, cz, self.seed + 888)) < 0.085:
+                mx, mz = x0 + 3, z0 + 3
+                base_y = world.get_highest_solid_y(mx, mz)
+                if base_y is not None and base_y > wl + 1:
+                    if float(temp_map[3, 3]) > 0.66:
+                        self._place_desert_shrine(world, mx, base_y, mz)
+                    else:
+                        self._place_woodland_cabin(world, mx, base_y, mz)
+
+    def _place_woodland_cabin(self, world: ChunkedVoxelWorld, cx: int, base_y: int, cz: int) -> None:
+        """Build a self-contained 5x5 Woodland Outpost Cabin with Oak Door, Torch, Table, and Loot Chest."""
+        set_raw = world.set_block_raw
+        rem_raw = world.remove_block
+        # Level foundation + clear interior air
+        for dx in range(-2, 3):
+            for dz in range(-2, 3):
+                wx, wz = cx + dx, cz + dz
+                set_raw(wx, base_y - 1, wz, MC_TEXTURES.COBBLESTONE)
+                set_raw(wx, base_y, wz, MC_TEXTURES.COBBLESTONE)
+                for dy in range(1, 5):
+                    if world.has_block(wx, base_y + dy, wz):
+                        rem_raw(wx, base_y + dy, wz)
+
+        # Walls (y = base_y + 1..3) + flat oak plank roof (y = base_y + 4)
+        for dx in range(-2, 3):
+            for dz in range(-2, 3):
+                wx, wz = cx + dx, cz + dz
+                on_edge = abs(dx) == 2 or abs(dz) == 2
+                is_corner = abs(dx) == 2 and abs(dz) == 2
+                set_raw(wx, base_y + 4, wz, MC_TEXTURES.OAK_PLANKS)
+                if not on_edge:
+                    continue
+                for dy in (1, 2, 3):
+                    if dx == 0 and dz == -2 and dy in (1, 2):
+                        if dy == 1:
+                            set_raw(wx, base_y + dy, wz, MC_TEXTURES.OAK_DOOR)
+                        continue
+                    if is_corner:
+                        set_raw(wx, base_y + dy, wz, MC_TEXTURES.OAK_LOG)
+                    elif dy == 2 and (dx == 0 or dz == 0):
+                        set_raw(wx, base_y + dy, wz, MC_TEXTURES.GLASS)
+                    else:
+                        set_raw(wx, base_y + dy, wz, MC_TEXTURES.OAK_PLANKS)
+
+        # Interior: Loot Chest + Crafting Table + Warm Torch!
+        chest_pos = (cx + 1, base_y + 1, cz + 1)
+        set_raw(*chest_pos, MC_TEXTURES.CHEST)
+        set_raw(cx - 1, base_y + 1, cz + 1, MC_TEXTURES.CRAFTING_TABLE)
+        set_raw(cx, base_y + 1, cz + 1, MC_TEXTURES.TORCH)
+        self.structure_chests[chest_pos] = "cabin"
+
+    def _place_desert_shrine(self, world: ChunkedVoxelWorld, cx: int, base_y: int, cz: int) -> None:
+        """Build a 5x5 Sandstone Desert Shrine with corner pillars, Glowstone lantern, and Treasure Chest."""
+        set_raw = world.set_block_raw
+        rem_raw = world.remove_block
+        for dx in range(-2, 3):
+            for dz in range(-2, 3):
+                wx, wz = cx + dx, cz + dz
+                set_raw(wx, base_y - 1, wz, MC_TEXTURES.SANDSTONE)
+                set_raw(wx, base_y, wz, MC_TEXTURES.SANDSTONE)
+                for dy in range(1, 5):
+                    if world.has_block(wx, base_y + dy, wz):
+                        rem_raw(wx, base_y + dy, wz)
+
+        for dx in (-2, 2):
+            for dz in (-2, 2):
+                for dy in (1, 2, 3):
+                    set_raw(cx + dx, base_y + dy, cz + dz, MC_TEXTURES.SANDSTONE)
+        for dx in range(-1, 2):
+            for dz in range(-1, 2):
+                set_raw(cx + dx, base_y + 4, cz + dz, MC_TEXTURES.SANDSTONE)
+        set_raw(cx, base_y + 4, cz, MC_TEXTURES.GLOWSTONE)
+        chest_pos = (cx, base_y + 1, cz)
+        set_raw(*chest_pos, MC_TEXTURES.CHEST)
+        self.structure_chests[chest_pos] = "shrine"
 
 
 class BiomeWorldBuilder:

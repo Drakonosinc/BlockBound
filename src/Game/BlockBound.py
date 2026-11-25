@@ -21,6 +21,7 @@ from pygame.locals import (
     K_RETURN,
     KMOD_ALT,
     K_e,
+    K_g,
     K_m,
     K_p,
     K_r,
@@ -51,6 +52,7 @@ from World import (
     ARMOR_SLOTS,
     CHEST_SLOTS,
     CRAFTING_RECIPES,
+    ENCHANTMENT_DEFS,
     HOTBAR_BLOCKS,
     HOTBAR_SLOTS,
     MC_TEXTURES,
@@ -63,6 +65,7 @@ from World import (
     MobManager,
     SurvivalInventory,
     WorldSaveManager,
+    can_enchant_item,
 )
 
 
@@ -148,6 +151,8 @@ class BlockBoundGame(Interface):
         self.dropped_items: list[DroppedItem3D] = []
         self.arrows: list[Arrow3D] = []
         self.chests: dict[tuple[int, int, int], ChestStorage] = {}
+        self.growing_crops: dict[tuple[int, int, int], float] = {}
+        self.lit_tnts: list[dict] = []
         self.respawn_pos: tuple[float, float, float] | None = None
         self.minimap_enabled: bool = True
         self._minimap_cache_surf: pygame.Surface | None = None
@@ -155,7 +160,23 @@ class BlockBoundGame(Interface):
         self._is_sprinting: bool = False
         self._fov_sprint_offset: float = 0.0
         self._bow_cooldown: float = 0.0
-        self.active_modal: str | None = None  # None | "inventory" | "furnace" | "chest"
+        self._crop_tick_acc: float = 0.0
+
+        # Phase 6: Dynamic Weather (Clear / Rain / Snow / Thunderstorm) & XP / Enchanting!
+        self.weather_mode: str = "clear"  # "clear" | "rain" | "thunder"
+        self._weather_timer: float = 110.0
+        self._lightning_flash: float = 0.0
+        self._lightning_cooldown: float = 6.5
+        self._precip_drops: list[list[float]] = [
+            [random.uniform(0.0, float(width)), random.uniform(0.0, float(height)), random.uniform(440.0, 680.0), random.uniform(10.0, 18.0)]
+            for _ in range(90)
+        ]
+        self.player_xp: float = 0.0
+        self.player_level: int = 0
+        self._enchant_target: tuple[str, int] = ("inv", 8)
+        self._enchant_btn_rects: list[tuple[int, pygame.Rect]] = []
+
+        self.active_modal: str | None = None  # None | "inventory" | "furnace" | "chest" | "enchant"
         self.inventory_open: bool = False
         self._active_chest_pos: tuple[int, int, int] | None = None
         self._inv_picked_slot: int | None = None
@@ -372,12 +393,22 @@ class BlockBoundGame(Interface):
         for arr in self.arrows:
             arr.destroy()
         self.arrows.clear()
+        for tnt_rec in self.lit_tnts:
+            if self.scene is not None and tnt_rec.get("mesh") is not None:
+                self.scene.remove_mesh(tnt_rec["mesh"])
+        self.lit_tnts.clear()
+        self._lightning_flash = 0.0
         self.particles.clear()
         self.shockwaves.clear()
 
         if regenerate or self.world is None:
             self.chests.clear()
+            self.growing_crops.clear()
             self.respawn_pos = None
+            self.player_xp = 0.0
+            self.player_level = 0
+            self.weather_mode = "clear"
+            self._weather_timer = 110.0
             biome_name = self._current_biome_name()
             (
                 self.world,
@@ -472,16 +503,37 @@ class BlockBoundGame(Interface):
         self._mining_progress = 0.0
         if modal_type == "chest" and chest_pos is not None:
             self._active_chest_pos = chest_pos
+            self._sync_structure_loot_chest(chest_pos)
             if chest_pos not in self.chests:
                 self.chests[chest_pos] = ChestStorage()
         else:
             self._active_chest_pos = None
+        if modal_type == "enchant":
+            # Default selection to currently held hotbar item if enchantable, else first tool/armor found!
+            sel_idx = self.selected_slot % HOTBAR_SLOTS
+            cur_st = self.inventory.get_slot(sel_idx)
+            if cur_st is not None and cur_st.is_tool:
+                self._enchant_target = ("inv", sel_idx)
+            else:
+                found = None
+                for i, st in enumerate(self.inventory.slots):
+                    if st is not None and st.is_tool:
+                        found = ("inv", i)
+                        break
+                if found is None:
+                    for ai, st in enumerate(self.inventory.armor):
+                        if st is not None:
+                            found = ("armor", ai)
+                            break
+                self._enchant_target = found if found is not None else ("inv", sel_idx)
         if self.main == -1 and self.mode_game.get("Player"):
             self.controller.set_mouse_capture(False)
         if modal_type == "chest":
             self.play_sfx(self.sound_chest)
         elif modal_type == "furnace":
             self.play_sfx(self.sound_smelt)
+        elif modal_type == "enchant":
+            self.play_sfx(self.sound_enchant)
         else:
             self.play_sfx(self.sound_click)
 
@@ -572,19 +624,168 @@ class BlockBoundGame(Interface):
         fwd = self.camera.forward
         ex, ey, ez = self.camera.position
         origin = (float(ex) + float(fwd[0]) * 0.65, float(ey) - 0.10 + float(fwd[1]) * 0.65, float(ez) + float(fwd[2]) * 0.65)
-        arrow = Arrow3D(origin, (float(fwd[0]), float(fwd[1]) + 0.04, float(fwd[2])), self.scene, owner="player", speed=25.0, damage=8.0)
+        arrow_dmg = 12.0 if stack.enchantment == "power" else 8.0
+        arrow = Arrow3D(origin, (float(fwd[0]), float(fwd[1]) + 0.04, float(fwd[2])), self.scene, owner="player", speed=25.0, damage=arrow_dmg)
         self.arrows.append(arrow)
         self._bow_cooldown = 0.34
         self._hand_swing_timer = 0.22
         self.play_sfx(self.sound_bow)
         return True
 
-    def trigger_explosion(self, cx: float, cy: float, cz: float, radius: float = 2.35) -> int:
-        """Detonate a Creeper blast: carve real 3D voxel crater, spawn shockwave/particles, and apply blast damage."""
+    def xp_needed_for_next_level(self) -> float:
+        return 10.0 + float(self.player_level) * 4.0
+
+    def add_xp(self, amount: float) -> None:
+        """Award Survival experience points and trigger Minecraft Level-Up fanfare on threshold crossings."""
+        if amount <= 0.0:
+            return
+        self.player_xp += float(amount)
+        leveled = False
+        while self.player_xp >= self.xp_needed_for_next_level():
+            self.player_xp -= self.xp_needed_for_next_level()
+            self.player_level += 1
+            leveled = True
+        if leveled:
+            self.play_sfx(self.sound_levelup)
+            self.show_toast(f"Level Up! XP Level {self.player_level}", color=(122, 248, 92), duration=2.2)
+        else:
+            self.play_sfx(self.sound_xp)
+
+    def cycle_weather(self) -> str:
+        """Cycle dynamic weather between Clear -> Rain/Snow -> Thunderstorm -> Clear."""
+        order = ("clear", "rain", "thunder")
+        idx = (order.index(self.weather_mode) + 1) % len(order) if self.weather_mode in order else 0
+        self.weather_mode = order[idx]
+        self._weather_timer = 110.0
+        if self.weather_mode == "thunder":
+            self._lightning_flash = 0.65
+            self.play_sfx(self.sound_thunder)
+            self.show_toast("Weather: Thunderstorm [G]", color=(168, 198, 255), duration=1.8)
+        elif self.weather_mode == "rain":
+            self.show_toast("Weather: Rain / Snow [G]", color=(96, 188, 255), duration=1.8)
+        else:
+            self.show_toast("Weather: Clear Sky [G]", color=(250, 224, 108), duration=1.8)
+        self.invalidate_hud_caches()
+        return self.weather_mode
+
+    def _sync_structure_loot_chest(self, pos: tuple[int, int, int]) -> None:
+        """Populate newly discovered procedural Woodland Cabin or Desert Shrine Chests with curated explorer loot."""
+        if pos in self.chests or self._world_generator is None:
+            return
+        kind = getattr(self._world_generator, "structure_chests", {}).get(pos)
+        if kind is None:
+            return
+        cs = ChestStorage()
+        if kind == "shrine":
+            cs.add_item("diamond", 2)
+            cs.add_item("gold_ingot", 4)
+            cs.add_item("golden_apple", 1)
+            cs.add_item("tnt", 2)
+            cs.add_item("arrow", 12)
+            self.show_toast("Discovered Desert Shrine Treasure!", color=(250, 204, 21), duration=2.4)
+        else:
+            cs.add_item("iron_ingot", 5)
+            cs.add_item("bread", 3)
+            cs.add_item("wheat_seeds", 6)
+            cs.add_item("arrow", 10)
+            cs.add_item("torch", 8)
+            self.show_toast("Discovered Woodland Outpost Chest!", color=(74, 222, 128), duration=2.4)
+        self.chests[pos] = cs
+
+    def enchant_item(self, source: str, idx: int, ench_idx: int) -> bool:
+        """Apply enchantment `ENCHANTMENT_DEFS[ench_idx]` to item in `('inv'|'armor', idx)` spending XP Levels."""
+        if not (0 <= ench_idx < len(ENCHANTMENT_DEFS)):
+            return False
+        ed = ENCHANTMENT_DEFS[ench_idx]
+        st = self.inventory.get_armor_slot(idx) if source == "armor" else self.inventory.get_slot(idx)
+        if not can_enchant_item(st, ed):
+            self.show_toast("Item cannot receive that enchantment!", color=(248, 113, 113), duration=1.6)
+            return False
+        cost = int(ed["cost"])
+        if not self.fly_mode and self.player_level < cost:
+            self.show_toast(f"Need XP Level {cost}! (Current: {self.player_level})", color=(248, 113, 113), duration=1.8)
+            return False
+        if not self.fly_mode:
+            self.player_level -= cost
+        st.enchantment = str(ed["id"])
+        self.play_sfx(self.sound_enchant)
+        self.invalidate_hud_caches()
+        self.show_toast(f"Enchanted {st.name}!", color=(198, 132, 255), duration=2.2)
+        return True
+
+    def ignite_tnt(self, bx: int, by: int, bz: int, fuse: float = 2.0) -> bool:
+        """Ignite a placed TNT block into a flashing primed 3D explosive countdown!"""
+        if self.world.get_block(bx, by, bz) != MC_TEXTURES.TNT:
+            return False
+        self.world.remove_block(bx, by, bz)
+        tnt_mesh = Primitives.textured_cube(
+            size=0.98,
+            top_texture=MC_TEXTURES.tex_tnt_top,
+            side_texture=MC_TEXTURES.tex_tnt_side,
+            bottom_texture=MC_TEXTURES.tex_tnt_top,
+            position=(bx + 0.5, by + 0.5, bz + 0.5),
+        )
+        orig_cols = tnt_mesh.face_colors.copy()
+        self.scene.add_mesh(tnt_mesh)
+        self.lit_tnts.append({"pos": (bx, by, bz), "timer": float(fuse), "elapsed": 0.0, "mesh": tnt_mesh, "orig_cols": orig_cols})
+        self.play_sfx(self.sound_hiss)
+        self._emit_3d_fx((bx + 0.5, by + 1.05, bz + 0.5), (255, 224, 140), count=8, shockwave=False)
+        self.show_toast("TNT Ignited! Take Cover!", color=(255, 132, 72), duration=1.6)
+        return True
+
+    def _update_lit_tnts(self, dt: float) -> None:
+        if not self.lit_tnts:
+            return
+        remaining: list[dict] = []
+        to_detonate: list[tuple[int, int, int]] = []
+        for rec in self.lit_tnts:
+            rec["timer"] -= dt
+            rec["elapsed"] += dt
+            mesh = rec["mesh"]
+            if rec["timer"] <= 0.0:
+                self.scene.remove_mesh(mesh)
+                to_detonate.append(rec["pos"])
+            else:
+                # Classic Minecraft rapid white-flash TNT countdown pulse
+                if math.sin(rec["elapsed"] * (12.0 + rec["elapsed"] * 10.0)) > 0.0:
+                    mesh.face_colors[:] = (255, 255, 255)
+                else:
+                    mesh.face_colors[:] = rec["orig_cols"]
+                remaining.append(rec)
+        self.lit_tnts = remaining
+        for bx, by, bz in to_detonate:
+            self.trigger_explosion(bx + 0.5, by + 0.5, bz + 0.5, radius=3.2, chain_tnt=True)
+
+    def _update_crops(self, dt: float) -> None:
+        """Advance planted Wheat crop growth (2x faster during Rain/Thunderstorms!)."""
+        if not self.growing_crops:
+            return
+        self._crop_tick_acc += dt
+        if self._crop_tick_acc < 0.5:
+            return
+        step = self._crop_tick_acc * (2.0 if self.weather_mode in ("rain", "thunder") else 1.0)
+        self._crop_tick_acc = 0.0
+        for pos in list(self.growing_crops.keys()):
+            bx, by, bz = pos
+            cur_mat = self.world.get_block(bx, by, bz)
+            if cur_mat not in (MC_TEXTURES.WHEAT_1, MC_TEXTURES.WHEAT_2):
+                self.growing_crops.pop(pos, None)
+                continue
+            new_t = self.growing_crops[pos] + step
+            self.growing_crops[pos] = new_t
+            if cur_mat is MC_TEXTURES.WHEAT_1 and new_t >= 10.0:
+                self.world.set_block(bx, by, bz, MC_TEXTURES.WHEAT_2)
+            elif cur_mat is MC_TEXTURES.WHEAT_2 and new_t >= 22.0:
+                self.world.set_block(bx, by, bz, MC_TEXTURES.WHEAT_3)
+                self.growing_crops.pop(pos, None)
+
+    def trigger_explosion(self, cx: float, cy: float, cz: float, radius: float = 2.35, chain_tnt: bool = True) -> int:
+        """Detonate a Creeper or TNT blast: carve 3D voxel crater, chain-ignite neighboring TNT, and apply blast damage."""
         icx, icy, icz = int(math.floor(cx)), int(math.floor(cy)), int(math.floor(cz))
         r_int = int(math.ceil(radius))
         r2 = float(radius) * float(radius)
         carved = 0
+        chain_positions: list[tuple[int, int, int]] = []
         for dx in range(-r_int, r_int + 1):
             for dy in range(-r_int, r_int + 1):
                 for dz in range(-r_int, r_int + 1):
@@ -596,15 +797,22 @@ class BlockBoundGame(Interface):
                     mat = self.world.get_block(bx, by, bz)
                     if mat is None or mat == MC_TEXTURES.BEDROCK:
                         continue
+                    if chain_tnt and mat == MC_TEXTURES.TNT:
+                        chain_positions.append((bx, by, bz))
+                        continue
                     if self.world.remove_block(bx, by, bz):
                         carved += 1
-                        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE):
+                        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE, MC_TEXTURES.ENCHANTING_TABLE):
                             self._lights_dirty = True
+                        self.growing_crops.pop((bx, by, bz), None)
                         ch_store = self.chests.pop((bx, by, bz), None)
                         if ch_store is not None:
                             for st in ch_store.slots:
                                 if st is not None:
                                     self.inventory.add_item(st.item_id, st.count)
+
+        for tx, ty, tz in chain_positions:
+            self.ignite_tnt(tx, ty, tz, fuse=0.55)
 
         self.play_sfx(self.sound_explosion)
         self._emit_3d_fx((cx, cy, cz), (255, 168, 48), count=38, shockwave=True)
@@ -615,9 +823,9 @@ class BlockBoundGame(Interface):
         # Distance-scaled blast damage to player (mitigated by equipped Armor!)
         px, py, pz = self.body.position
         dist = math.sqrt((px - cx) ** 2 + (py - cy) ** 2 + (pz - cz) ** 2)
-        if dist < 5.2 and not self.fly_mode:
-            blast_dmg = max(2.0, 12.0 * (1.0 - dist / 5.5))
-            self.damage_player(blast_dmg, reason="Creeper Explosion!")
+        if dist < max(5.2, radius * 2.1) and not self.fly_mode:
+            blast_dmg = max(2.0, 12.0 * (1.0 - dist / max(5.5, radius * 2.2)))
+            self.damage_player(blast_dmg, reason="Explosion Blast!")
         return carved
 
     def _emit_3d_fx(
@@ -661,8 +869,9 @@ class BlockBoundGame(Interface):
             return False
         col = self.current_hit.color
         if self.world.remove_block(bx, by, bz):
-            if broken_mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE):
+            if broken_mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE, MC_TEXTURES.ENCHANTING_TABLE):
                 self._lights_dirty = True
+            self.growing_crops.pop((bx, by, bz), None)
             # Breaking a placed Storage Chest spills all stored items back safely as 3D drops!
             stored_chest = self.chests.pop((bx, by, bz), None)
             if stored_chest is not None:
@@ -680,7 +889,7 @@ class BlockBoundGame(Interface):
             self.play_sfx(self.sound_break)
             self._emit_3d_fx((bx + 0.5, by + 0.5, bz + 0.5), col, count=18, shockwave=False)
             self.screen_shake.trigger(intensity=2.6, duration=0.09)
-            # In Survival mode: tool wear, slight hunger effort, and real 3D spinning item drops!
+            # In Survival mode: tool wear, slight hunger effort, XP rewards, and real 3D spinning item drops!
             if not self.fly_mode:
                 sel = self.selected_slot % HOTBAR_SLOTS
                 held = self.inventory.get_slot(sel)
@@ -692,12 +901,31 @@ class BlockBoundGame(Interface):
                     self.invalidate_hud_caches()
                 self.player_hunger = max(0.0, self.player_hunger - 0.08)
 
+                # XP rewards from mining Ores & harvesting ripe Wheat!
+                if broken_mat == MC_TEXTURES.COAL_ORE:
+                    self.add_xp(2.0)
+                elif broken_mat == MC_TEXTURES.IRON_ORE:
+                    self.add_xp(3.0)
+                elif broken_mat == MC_TEXTURES.GOLD_ORE:
+                    self.add_xp(4.0)
+                elif broken_mat == MC_TEXTURES.DIAMOND_ORE:
+                    self.add_xp(7.0)
+                elif broken_mat == MC_TEXTURES.WHEAT_3:
+                    self.add_xp(2.0)
+
                 drop_id = MC_TEXTURES.get_drop_id(broken_mat)
                 if drop_id is not None:
                     self._spawn_dropped_item(drop_id, bx + 0.5, by + 0.55, bz + 0.5)
-                # Classic Minecraft bonus: breaking Oak Leaves can drop a Red Apple!
+                # Ripe Wheat drops bonus Wheat + 2 Wheat Seeds for replanting!
+                if broken_mat == MC_TEXTURES.WHEAT_3:
+                    self._spawn_dropped_item("wheat", bx + 0.35, by + 0.60, bz + 0.5)
+                    self._spawn_dropped_item("wheat_seeds", bx + 0.65, by + 0.60, bz + 0.5)
+                    self._spawn_dropped_item("wheat_seeds", bx + 0.5, by + 0.65, bz + 0.35)
+                # Classic Minecraft bonus: Oak Leaves -> rare Red Apple; Grass -> Wheat Seeds!
                 if broken_mat == MC_TEXTURES.OAK_LEAVES and random.random() < 0.16:
                     self._spawn_dropped_item("apple", bx + 0.5, by + 0.65, bz + 0.5)
+                elif broken_mat == MC_TEXTURES.GRASS and random.random() < 0.22:
+                    self._spawn_dropped_item("wheat_seeds", bx + 0.5, by + 0.65, bz + 0.5)
             return True
         return False
 
@@ -716,6 +944,12 @@ class BlockBoundGame(Interface):
                 return False
             if target_mat == MC_TEXTURES.CHEST:
                 self.open_modal("chest", chest_pos=(bx, by, bz))
+                return False
+            if target_mat == MC_TEXTURES.ENCHANTING_TABLE:
+                self.open_modal("enchant")
+                return False
+            if target_mat == MC_TEXTURES.TNT:
+                self.ignite_tnt(bx, by, bz)
                 return False
             if target_mat == MC_TEXTURES.OAK_DOOR:
                 self.world.set_block(bx, by, bz, MC_TEXTURES.OAK_DOOR_OPEN)
@@ -762,6 +996,59 @@ class BlockBoundGame(Interface):
             if stack.is_food:
                 self.try_eat_held_food()
                 return False
+            # Iron Hoe: till Grass/Dirt into moist Farmland!
+            if stack.is_hoe:
+                if target_mat in (MC_TEXTURES.GRASS, MC_TEXTURES.DIRT) and not self.world.has_block(bx, by + 1, bz):
+                    self.world.set_block(bx, by, bz, MC_TEXTURES.FARMLAND)
+                    self._hand_swing_timer = 0.20
+                    self.play_sfx(self.sound_till)
+                    if not self.fly_mode:
+                        self.inventory.damage_slot_tool(slot_idx, 1)
+                        self.invalidate_hud_caches()
+                    self.show_toast("Tilled Farmland! Plant Wheat Seeds", color=(134, 239, 172), duration=1.5)
+                    return True
+                return False
+            # Wheat Seeds: plant live growing Wheat crop on top of Farmland!
+            if stack.is_seed:
+                if target_mat == MC_TEXTURES.FARMLAND and not self.world.has_block(bx, by + 1, bz):
+                    self.world.set_block(bx, by + 1, bz, MC_TEXTURES.WHEAT_1)
+                    self.growing_crops[(bx, by + 1, bz)] = 0.0
+                    self._hand_swing_timer = 0.18
+                    self.play_sfx(self.sound_place)
+                    if not self.fly_mode:
+                        self.inventory.consume_slot(slot_idx, 1)
+                        self.invalidate_hud_caches()
+                    return True
+                self.show_toast("Plant Wheat Seeds on tilled Farmland!", color=(250, 204, 21), duration=1.5)
+                return False
+            # Buckets: scoop Water/Lava OR pour Water/Lava into the world!
+            if stack.is_bucket:
+                if stack.item_id == "bucket":
+                    if target_mat in (MC_TEXTURES.WATER, MC_TEXTURES.LAVA):
+                        filled_id = "water_bucket" if target_mat == MC_TEXTURES.WATER else "lava_bucket"
+                        self.world.remove_block(bx, by, bz)
+                        if target_mat == MC_TEXTURES.LAVA:
+                            self._lights_dirty = True
+                        if not self.fly_mode:
+                            self.inventory.consume_slot(slot_idx, 1)
+                            self.inventory.add_item(filled_id, 1)
+                            self.invalidate_hud_caches()
+                        self._hand_swing_timer = 0.20
+                        self.play_sfx(self.sound_bucket)
+                        return True
+                    return False
+                elif stack.item_id in ("water_bucket", "lava_bucket"):
+                    liq_mat = MC_TEXTURES.WATER if stack.item_id == "water_bucket" else MC_TEXTURES.LAVA
+                    self.world.set_block(ax, ay, az, liq_mat)
+                    if liq_mat == MC_TEXTURES.LAVA:
+                        self._lights_dirty = True
+                    if not self.fly_mode:
+                        self.inventory.consume_slot(slot_idx, 1)
+                        self.inventory.add_item("bucket", 1)
+                        self.invalidate_hud_caches()
+                    self._hand_swing_timer = 0.20
+                    self.play_sfx(self.sound_bucket)
+                    return True
             mat = stack.material
             if mat is None:
                 return False
@@ -773,7 +1060,7 @@ class BlockBoundGame(Interface):
 
         self._hand_swing_timer = 0.20
         self.world.set_block(ax, ay, az, mat)
-        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE):
+        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE, MC_TEXTURES.ENCHANTING_TABLE):
             self._lights_dirty = True
         if mat == MC_TEXTURES.CHEST and (ax, ay, az) not in self.chests:
             self.chests[(ax, ay, az)] = ChestStorage()
@@ -799,11 +1086,14 @@ class BlockBoundGame(Interface):
         return self.world.get_block(bx, by, bz) == MC_TEXTURES.LAVA
 
     def _raycast_target_block(self, max_distance: float = 8.0):
-        """Raycast allowing Torch & Open Door targeting while still mining cleanly through Water & Lava."""
+        """Raycast allowing Torch, Open Door, Wheat Crops (and Water/Lava when holding empty Bucket) targeting."""
         hit_any = self.world.raycast(self.camera.position, self.camera.forward, max_distance=max_distance, skip_non_solid=False)
         if hit_any is not None:
             mat = self.world.get_block(*hit_any.block_pos)
-            if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.OAK_DOOR_OPEN):
+            if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.OAK_DOOR_OPEN, MC_TEXTURES.WHEAT_1, MC_TEXTURES.WHEAT_2, MC_TEXTURES.WHEAT_3):
+                return hit_any
+            held = self.inventory.get_slot(self.selected_slot % HOTBAR_SLOTS)
+            if held is not None and held.item_id == "bucket" and mat in (MC_TEXTURES.WATER, MC_TEXTURES.LAVA):
                 return hit_any
         return self.world.raycast(self.camera.position, self.camera.forward, max_distance=max_distance, skip_non_solid=True)
 
@@ -828,6 +1118,7 @@ class BlockBoundGame(Interface):
             GLOWSTONE = MC_TEXTURES.GLOWSTONE
             LAVA = MC_TEXTURES.LAVA
             FURNACE = MC_TEXTURES.FURNACE
+            ENCHANT = MC_TEXTURES.ENCHANTING_TABLE
 
             water_lvl = int(self._biome_preset.get("water_level", 6))
             on_surface = py >= water_lvl + 1.5
@@ -846,6 +1137,8 @@ class BlockBoundGame(Interface):
                             kind = "glowstone"
                         elif mat is FURNACE:
                             kind = "furnace"
+                        elif mat is ENCHANT:
+                            kind = "enchant"
                         elif mat is LAVA and ((bx + bz) & 1) == 0:
                             # Skip deeply buried cave lava lights when exploring up on the surface!
                             if on_surface and by <= 2:
@@ -926,6 +1219,17 @@ class BlockBoundGame(Interface):
                         color=(255, 176, 86),
                     )
                 )
+            elif kind == "enchant":
+                pulse = 1.0 + 0.08 * math.sin(self._elapsed * 4.5 + bx)
+                dyn_lights.append(
+                    PointLight(
+                        position=(bx + 0.5, by + 0.9, bz + 0.5),
+                        intensity=0.88 * pulse,
+                        attenuation=0.09,
+                        radius=9.0,
+                        color=(168, 142, 255),
+                    )
+                )
             else:  # lava
                 pulse = 1.0 + 0.07 * math.sin(self._elapsed * 5.0 + bx + bz)
                 dyn_lights.append(
@@ -966,6 +1270,8 @@ class BlockBoundGame(Interface):
         held = self.inventory.get_slot(sel)
         held_id = held.item_id if held is not None else None
         dmg = MC_TEXTURES.get_attack_damage(held_id)
+        if held is not None and held.enchantment == "sharpness":
+            dmg += 3.5
         defeated = mob.take_damage(dmg, knock_dx=float(fwd[0]), knock_dz=float(fwd[2]))
         self.play_sfx(self.sound_slash if (held is not None and held.is_tool) else self.sound_break)
         if not self.fly_mode:
@@ -980,6 +1286,7 @@ class BlockBoundGame(Interface):
         if defeated:
             drop_id = mob.drop_item_id()
             self._spawn_dropped_item(drop_id, mx, my, mz)
+            self.add_xp(5.0 if mob.hostile else 2.0)
         return True
 
     def damage_player(self, amount: float, reason: str = "", bypass_armor: bool = False) -> None:
@@ -1100,6 +1407,8 @@ class BlockBoundGame(Interface):
 
         held = self.inventory.get_slot(self.selected_slot % HOTBAR_SLOTS)
         speed_mult = MC_TEXTURES.get_mining_multiplier(held.item_id if held is not None else None, mat)
+        if held is not None and held.enchantment == "efficiency":
+            speed_mult *= 1.45
         hardness = max(0.08, MC_TEXTURES.get_hardness(mat) / max(0.5, speed_mult))
         self._mining_progress += dt / hardness
         if self._hand_swing_timer <= 0.02:
@@ -1219,6 +1528,7 @@ class BlockBoundGame(Interface):
                 self._emit_3d_fx((mx, my, mz), (255, 224, 130) if defeated else (235, 72, 72), count=12 if defeated else 7, shockwave=defeated)
                 if defeated:
                     self._spawn_dropped_item(target.drop_item_id(), mx, my, mz)
+                    self.add_xp(5.0 if target.hostile else 2.0)
             elif hit_kind == "player":
                 self.play_sfx(self.sound_arrow_hit)
                 self.damage_player(arr.damage, reason="Hit by Skeleton Arrow!")
@@ -1245,6 +1555,28 @@ class BlockBoundGame(Interface):
 
         self.sky_dome.update(dt)
         pal = self.sky_dome.sync_lighting(self.renderer.light, self.renderer.fog)
+        # Dynamic Weather dimming & natural transitions (skipped in Volcanic Nether)
+        is_nether = bool(self._biome_preset.get("nether", False))
+        if not is_nether:
+            self._weather_timer -= dt
+            if self._weather_timer <= 0.0:
+                roll = random.random()
+                self.weather_mode = "clear" if roll < 0.68 else ("rain" if roll < 0.90 else "thunder")
+                self._weather_timer = random.uniform(85.0, 145.0)
+            if self.weather_mode == "rain":
+                self.renderer.light.ambient *= 0.80
+                self.renderer.light.diffuse *= 0.72
+            elif self.weather_mode == "thunder":
+                self.renderer.light.ambient *= 0.64
+                self.renderer.light.diffuse *= 0.56
+                self._lightning_cooldown -= dt
+                if self._lightning_cooldown <= 0.0:
+                    self._lightning_cooldown = random.uniform(7.5, 16.0)
+                    self._lightning_flash = 0.72
+                    if self.mode_game.get("Player"):
+                        self.play_sfx(self.sound_thunder)
+            if self._lightning_flash > 0.0:
+                self._lightning_flash = max(0.0, self._lightning_flash - dt * 2.4)
         self._animate_crystals(dt)
         MC_TEXTURES.animate_liquids(self.world.atlas, self._elapsed)
 
@@ -1311,6 +1643,8 @@ class BlockBoundGame(Interface):
         self._update_progressive_mining(dt)
         self._update_dropped_items(dt)
         self._update_arrows(dt)
+        self._update_lit_tnts(dt)
+        self._update_crops(dt)
         self._check_crystal_pickups()
         self._refresh_dynamic_lights(dt)
 
@@ -1356,12 +1690,13 @@ class BlockBoundGame(Interface):
                 else:
                     self._hunger_starve_tick = 0.0
 
+            eff_day_factor = float(pal.get("day_factor", 1.0)) * (0.45 if self.weather_mode in ("rain", "thunder") else 1.0)
             mob_ev = self.mob_manager.update(
                 dt,
                 self.world,
                 self.scene,
                 self.body.position,
-                day_factor=float(pal.get("day_factor", 1.0)),
+                day_factor=eff_day_factor,
                 night_factor=float(pal.get("night_factor", 0.0)),
                 water_level=int(self._biome_preset.get("water_level", 6)),
                 is_nether=bool(self._biome_preset.get("nether", False)),
@@ -1392,6 +1727,27 @@ class BlockBoundGame(Interface):
                 self.change_mains({"main": 1})
 
     def _handle_inventory_click(self, pos: tuple[int, int]) -> None:
+        # 0. Enchanting Table modal clicks (select gear piece OR apply enchantment spending XP Levels!)
+        if self.active_modal == "enchant":
+            for e_idx, rect in self._enchant_btn_rects:
+                if rect.collidepoint(pos):
+                    src, s_idx = self._enchant_target
+                    self.enchant_item(src, s_idx, e_idx)
+                    return
+            for a_idx, rect in self._armor_slot_rects:
+                if rect.collidepoint(pos) and self.inventory.get_armor_slot(a_idx) is not None:
+                    self._enchant_target = ("armor", a_idx)
+                    self.play_sfx(self.sound_click)
+                    return
+            for slot_idx, rect in self._inv_slot_rects:
+                if rect.collidepoint(pos):
+                    st = self.inventory.get_slot(slot_idx)
+                    if st is not None and st.is_tool:
+                        self._enchant_target = ("inv", slot_idx)
+                        self.play_sfx(self.sound_click)
+                    return
+            return
+
         # 1. Furnace modal smelting click
         if self.active_modal == "furnace":
             for r_idx, rect in self._furnace_recipe_rects:
@@ -1399,9 +1755,10 @@ class BlockBoundGame(Interface):
                     recipe = SMELTING_RECIPES[r_idx]
                     if self.inventory.craft(recipe):
                         self.play_sfx(self.sound_smelt)
+                        self.add_xp(2.0)
                         self.invalidate_hud_caches()
                         self.show_toast(
-                            f"Smelted {recipe.output_count}x {MC_TEXTURES.get_display_name(recipe.output_id)}!",
+                            f"Smelted {recipe.output_count}x {MC_TEXTURES.get_display_name(recipe.output_id)}! (+2 XP)",
                             color=(255, 192, 72),
                         )
                     else:
@@ -1535,6 +1892,8 @@ class BlockBoundGame(Interface):
                         self.invalidate_hud_caches()
                     elif event.key == K_t:
                         self._cycle_time_of_day()
+                    elif event.key == K_g:
+                        self.cycle_weather()
                     elif event.key == K_m:
                         self.minimap_enabled = not self.minimap_enabled
                         self.play_sfx(self.sound_click)
@@ -1667,7 +2026,8 @@ class BlockBoundGame(Interface):
         pygame.draw.rect(surf, (*self._toast_color, alpha), (0, 0, bw, bh), 2, border_radius=8)
         txt_s.set_alpha(alpha)
         surf.blit(txt_s, (pad_x, pad_y))
-        self.screen.blit(surf, ((self.WIDTH - bw) // 2, 94))
+        ty = (self.HEIGHT - bh - 8) if self.inventory_open else 94
+        self.screen.blit(surf, ((self.WIDTH - bw) // 2, ty))
 
     def _draw_slot_cell(
         self,
@@ -1685,9 +2045,14 @@ class BlockBoundGame(Interface):
 
         if stack is None:
             return ""
+        if stack.is_enchanted:
+            pygame.draw.rect(self.screen, (72, 34, 118), rect.inflate(-3, -3), border_radius=3)
+            pygame.draw.rect(self.screen, (198, 128, 255), rect.inflate(-2, -2), 1, border_radius=3)
         icon_sz = rect.width - 10
         icon = MC_TEXTURES.render_item_icon(stack.item_id, size=icon_sz)
         self.screen.blit(icon, (rect.x + (rect.width - icon_sz) // 2, rect.y + (rect.height - icon_sz) // 2))
+        if stack.is_enchanted:
+            pygame.draw.circle(self.screen, (238, 198, 255), (rect.x + 7, rect.y + 7), 2)
         if stack.is_tool:
             self._draw_durability_bar(self.screen, rect, stack)
         else:
@@ -2070,10 +2435,134 @@ class BlockBoundGame(Interface):
         if hover_label:
             self.screen.blit(self.font_small.render(f"Item: {hover_label}", True, self.GOLDEN), (grid_x, hb_y + slot_sz + 8))
 
+    def _draw_enchant_modal(self) -> None:
+        """Render the mystical Arcane Enchanting Table modal (spend XP Levels to enchant Tools, Weapons, Bow & Armor!)."""
+        self.filt(self.WIDTH, self.HEIGHT, 170, (12, 6, 24))
+        modal_w = min(self.WIDTH - 48, 860)
+        modal_h = min(self.HEIGHT - 44, 456)
+        mx = (self.WIDTH - modal_w) // 2
+        my = (self.HEIGHT - modal_h) // 2
+
+        panel = pygame.Surface((modal_w, modal_h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (22, 14, 38, 244), (0, 0, modal_w, modal_h), border_radius=10)
+        pygame.draw.rect(panel, (186, 114, 255, 248), (0, 0, modal_w, modal_h), 2, border_radius=10)
+        self.screen.blit(panel, (mx, my))
+
+        ench_ic = MC_TEXTURES.render_item_icon("enchanting_table", size=34)
+        self.screen.blit(ench_ic, (mx + 18, my + 12))
+        title_s = self.font_ui.render(f"ENCHANTING TABLE  |  XP LEVEL: {self.player_level}", True, (216, 152, 255))
+        self.screen.blit(title_s, (mx + 60, my + 12))
+        hint_s = self.font_small.render(
+            "[E]/[ESC] Close  |  Select any Tool/Weapon/Armor on left, then click an Enchantment!",
+            True,
+            (210, 194, 236),
+        )
+        self.screen.blit(hint_s, (mx + 60, my + 40))
+
+        mouse_pos = self.get_mouse_pos()
+        slot_sz = 44
+        gap = 5
+        grid_x = mx + 20
+        bp_y = my + 90
+
+        self._inv_slot_rects = []
+        self._armor_slot_rects = []
+        self._chest_slot_rects = []
+        self._inv_recipe_rects = []
+        self._furnace_recipe_rects = []
+        self._craft_page_rects = []
+        self._enchant_btn_rects = []
+
+        self.screen.blit(self.font_small.render("SELECT GEAR TO ENCHANT", True, (198, 158, 255)), (grid_x, bp_y - 22))
+        for row in range(2):
+            for col in range(9):
+                s_idx = HOTBAR_SLOTS + row * 9 + col
+                rect = pygame.Rect(grid_x + col * (slot_sz + gap), bp_y + row * (slot_sz + gap), slot_sz, slot_sz)
+                self._inv_slot_rects.append((s_idx, rect))
+                self._draw_slot_cell(
+                    self.inventory.get_slot(s_idx),
+                    rect,
+                    is_picked=(self._enchant_target == ("inv", s_idx)),
+                    is_hover=rect.collidepoint(mouse_pos),
+                    accent_border=(208, 132, 255),
+                )
+
+        hb_y = bp_y + 2 * (slot_sz + gap) + 30
+        self.screen.blit(self.font_small.render("HOTBAR", True, self.GOLDEN), (grid_x, hb_y - 20))
+        for col in range(9):
+            rect = pygame.Rect(grid_x + col * (slot_sz + gap), hb_y, slot_sz, slot_sz)
+            self._inv_slot_rects.append((col, rect))
+            self._draw_slot_cell(
+                self.inventory.get_slot(col),
+                rect,
+                is_picked=(self._enchant_target == ("inv", col)),
+                is_hover=rect.collidepoint(mouse_pos),
+                accent_border=(208, 132, 255),
+            )
+
+        ar_y = hb_y + slot_sz + 30
+        self.screen.blit(self.font_small.render("EQUIPPED ARMOR", True, (148, 226, 255)), (grid_x, ar_y - 20))
+        for a_idx, tag in enumerate(("HELM", "CHEST", "LEGS", "BOOTS")):
+            rect = pygame.Rect(grid_x + a_idx * (slot_sz + gap + 6), ar_y, slot_sz, slot_sz)
+            self._armor_slot_rects.append((a_idx, rect))
+            st_a = self.inventory.get_armor_slot(a_idx)
+            self._draw_slot_cell(
+                st_a,
+                rect,
+                is_picked=(self._enchant_target == ("armor", a_idx)),
+                is_hover=rect.collidepoint(mouse_pos),
+                accent_border=(208, 132, 255),
+            )
+            if st_a is None:
+                tg = self.font_small.render(tag, True, (108, 92, 138))
+                tg = pygame.transform.smoothscale(tg, (min(slot_sz - 6, int(tg.get_width() * 0.72)), 11))
+                self.screen.blit(tg, (rect.x + (slot_sz - tg.get_width()) // 2, rect.y + (slot_sz - tg.get_height()) // 2))
+
+        # Right pane: Selected item preview + 5 Arcane Enchantments!
+        ench_x = grid_x + 9 * (slot_sz + gap) + 20
+        ench_w = max(250, mx + modal_w - ench_x - 16)
+        ench_y = my + 68
+        src, s_idx = self._enchant_target
+        sel_st = self.inventory.get_armor_slot(s_idx) if src == "armor" else self.inventory.get_slot(s_idx)
+
+        sel_box = pygame.Rect(ench_x, ench_y, ench_w, 46)
+        pygame.draw.rect(self.screen, (36, 22, 62), sel_box, border_radius=6)
+        pygame.draw.rect(self.screen, (186, 114, 255), sel_box, 1, border_radius=6)
+        if sel_st is not None:
+            ic = MC_TEXTURES.render_item_icon(sel_st.item_id, size=32)
+            self.screen.blit(ic, (sel_box.x + 8, sel_box.y + 7))
+            nm = self.font_small.render(sel_st.name, True, (242, 224, 255))
+            nm = pygame.transform.smoothscale(nm, (min(ench_w - 54, int(nm.get_width() * 0.90)), 15))
+            self.screen.blit(nm, (sel_box.x + 48, sel_box.y + 15))
+        else:
+            self.screen.blit(self.font_small.render("Click any Gear item on left", True, (166, 152, 188)), (sel_box.x + 12, sel_box.y + 15))
+
+        ry = ench_y + 56
+        row_h = 58
+        for e_idx, ed in enumerate(ENCHANTMENT_DEFS):
+            rect = pygame.Rect(ench_x, ry, ench_w, row_h - 6)
+            self._enchant_btn_rects.append((e_idx, rect))
+            eligible = can_enchant_item(sel_st, ed)
+            can_afford = eligible and (self.fly_mode or self.player_level >= int(ed["cost"]))
+            hov = rect.collidepoint(mouse_pos)
+            bg = (74, 34, 122) if (can_afford and hov) else ((52, 24, 88) if can_afford else (30, 24, 42))
+            bd = (206, 134, 255) if can_afford else (78, 66, 98)
+            pygame.draw.rect(self.screen, bg, rect, border_radius=6)
+            pygame.draw.rect(self.screen, bd, rect, 2 if (can_afford and hov) else 1, border_radius=6)
+
+            hdr = f"{ed['name']}  (Cost: {ed['cost']} LVL)"
+            t1 = self.font_small.render(hdr, True, (244, 224, 255) if can_afford else (142, 134, 158))
+            t1 = pygame.transform.smoothscale(t1, (min(ench_w - 18, int(t1.get_width() * 0.90)), 15))
+            t2 = self.font_small.render(str(ed["desc"]), True, (164, 244, 156) if can_afford else (158, 120, 140))
+            t2 = pygame.transform.smoothscale(t2, (min(ench_w - 18, int(t2.get_width() * 0.80)), 13))
+            self.screen.blit(t1, (rect.x + 10, rect.y + 7))
+            self.screen.blit(t2, (rect.x + 10, rect.y + 27))
+            ry += row_h
+
     def _get_cached_hotbar(self) -> tuple[pygame.Surface, tuple[int, int]]:
         slot_size = 48 if self.WIDTH >= 860 else 42
         sel = self.selected_slot % HOTBAR_SLOTS
-        sig = tuple((st.item_id, st.count, st.durability) if st is not None else None for st in self.inventory.slots[:HOTBAR_SLOTS])
+        sig = tuple((st.item_id, st.count, st.durability, st.enchantment) if st is not None else None for st in self.inventory.slots[:HOTBAR_SLOTS])
         key = (sel, self.WIDTH, self.HEIGHT, self.fly_mode, sig)
         if self._hotbar_cache_key == key and self._hotbar_cache_surf is not None:
             return self._hotbar_cache_surf, self._hotbar_cache_pos
@@ -2086,18 +2575,24 @@ class BlockBoundGame(Interface):
 
         sel_stack = self.inventory.get_slot(sel)
         if sel_stack is None:
-            hint_txt = "Empty Hand  |  [E] Craft  [M] Map  [T] Sky  [F5] Save"
+            hint_txt = "Empty Hand  |  [E] Craft  [G] Weather  [M] Map  [F5] Save"
         elif sel_stack.is_bow:
             arrows_n = self.inventory.count_item("arrow")
             hint_txt = f"{sel_stack.name} (Arrows: {arrows_n})  |  [RMB] Shoot  [E] Craft"
         elif sel_stack.is_armor:
             hint_txt = f"{sel_stack.name} (+{sel_stack.armor_defense} Def)  |  [RMB] Quick-Equip"
+        elif sel_stack.is_hoe:
+            hint_txt = f"{sel_stack.name}  |  [RMB] Till Grass/Dirt into Farmland"
+        elif sel_stack.is_seed:
+            hint_txt = f"{sel_stack.name}  |  [RMB] Plant on Farmland"
+        elif sel_stack.is_bucket:
+            hint_txt = f"{sel_stack.name}  |  [RMB] Scoop or Pour Water/Lava"
         elif sel_stack.is_food:
-            hint_txt = f"{sel_stack.name}  |  [RMB] Eat  [E] Craft  [M] Map  [F5] Save"
+            hint_txt = f"{sel_stack.name}  |  [RMB] Eat  [E] Craft  [G] Weather"
         elif sel_stack.is_tool and sel_stack.durability is not None and sel_stack.max_durability is not None:
-            hint_txt = f"{sel_stack.name} ({sel_stack.durability}/{sel_stack.max_durability})  |  [E] Craft  [M] Map"
+            hint_txt = f"{sel_stack.name} ({sel_stack.durability}/{sel_stack.max_durability})  |  [E] Craft  [G] Weather"
         else:
-            hint_txt = f"{sel_stack.name}  |  [E] Craft  [M] Map  [T] Sky  [F5] Save"
+            hint_txt = f"{sel_stack.name}  |  [E] Craft  [G] Weather  [M] Map  [F5] Save"
         hint_s = self.font_small.render(hint_txt, True, self.WHITE)
         hint_shadow = self.font_small.render(hint_txt, True, (18, 22, 32))
 
@@ -2127,8 +2622,13 @@ class BlockBoundGame(Interface):
 
             st = self.inventory.get_slot(idx)
             if st is not None:
+                if st.is_enchanted:
+                    pygame.draw.rect(surf, (72, 34, 118), slot_rect.inflate(-4, -4), border_radius=2)
+                    pygame.draw.rect(surf, (198, 128, 255), slot_rect.inflate(-3, -3), 1, border_radius=2)
                 icon = MC_TEXTURES.render_item_icon(st.item_id, size=icon_sz)
                 surf.blit(icon, (sx + (slot_size - icon_sz) // 2, sy + (slot_size - icon_sz) // 2 + 1))
+                if st.is_enchanted:
+                    pygame.draw.circle(surf, (238, 198, 255), (sx + slot_size - 7, sy + 7), 2)
                 if st.is_tool:
                     self._draw_durability_bar(surf, slot_rect, st)
                 else:
@@ -2233,7 +2733,24 @@ class BlockBoundGame(Interface):
 
         bar_left = (self.WIDTH - 480) // 2
         bar_right = bar_left + 480
-        vy = hotbar_pos[1] - 18
+
+        # Classic Green Minecraft XP Bar + Level Number cleanly positioned above Hotbar hint!
+        xp_y = hotbar_pos[1] - 8
+        xp_ratio = min(1.0, self.player_xp / max(1.0, self.xp_needed_for_next_level()))
+        pygame.draw.rect(self.screen, (14, 18, 16), (bar_left, xp_y, 480, 6), border_radius=2)
+        pygame.draw.rect(self.screen, (46, 56, 48), (bar_left, xp_y, 480, 6), 1, border_radius=2)
+        if xp_ratio > 0.01:
+            pygame.draw.rect(self.screen, (112, 242, 76), (bar_left + 1, xp_y + 1, max(2, int(478 * xp_ratio)), 4), border_radius=2)
+        if self.player_level > 0:
+            lv_str = str(self.player_level)
+            lv_sh = self.font_small.render(lv_str, True, (12, 22, 10))
+            lv_fg = self.font_small.render(lv_str, True, (132, 255, 88))
+            lx = (self.WIDTH - lv_fg.get_width()) // 2
+            ly = xp_y - 12
+            self.screen.blit(lv_sh, (lx + 1, ly + 1))
+            self.screen.blit(lv_fg, (lx, ly))
+
+        vy = hotbar_pos[1] - 27
 
         # 10 Pixel-Art Red Hearts on left side above hotbar
         hp_val = self.player_hp
@@ -2435,6 +2952,38 @@ class BlockBoundGame(Interface):
 
         self.screen.blit(self._minimap_cache_surf, (self.WIDTH - self._minimap_cache_surf.get_width() - 10, 10))
 
+    def _draw_weather_overlay(self) -> None:
+        """Render lightweight biome-aware Rain streaks, Snowy Peaks Snowflakes, and Thunderstorm lightning flashes."""
+        if self._biome_preset.get("nether", False):
+            return
+        if self.weather_mode in ("rain", "thunder"):
+            px, _, pz = self.body.position
+            biome = self._world_generator.get_biome_at(px, pz) if self._world_generator is not None else ""
+            is_snow = biome == "Snowy Peaks"
+            is_thunder = self.weather_mode == "thunder"
+            w, h = float(self.WIDTH), float(self.HEIGHT)
+            dt = self.dt
+            for d in self._precip_drops:
+                spd = d[2] * (0.24 if is_snow else (1.28 if is_thunder else 1.0))
+                drift = (math.sin(self._elapsed * 2.2 + d[3]) * 26.0) if is_snow else (-95.0 if is_thunder else -45.0)
+                d[0] = (d[0] + drift * dt) % w
+                d[1] += spd * dt
+                if d[1] > h:
+                    d[1] = -d[3]
+                    d[0] = random.uniform(0.0, w)
+                x0, y0 = int(d[0]), int(d[1])
+                if is_snow:
+                    pygame.draw.rect(self.screen, (238, 246, 255), (x0, y0, 3, 3))
+                else:
+                    col = (158, 198, 248) if not is_thunder else (196, 222, 255)
+                    dx_s = -4 if is_thunder else -2
+                    pygame.draw.line(self.screen, col, (x0, y0), (x0 + dx_s, y0 + int(d[3])), 1)
+
+        if self._lightning_flash > 0.02:
+            flash_s = pygame.Surface((self.WIDTH, self.HEIGHT), pygame.SRCALPHA)
+            flash_s.fill((225, 238, 255, int(min(130, self._lightning_flash * 175.0))))
+            self.screen.blit(flash_s, (0, 0))
+
     def _draw_hotbar_and_hud(self) -> None:
         if not self.inventory_open:
             # 1. Crisp classic Minecraft center crosshair (+)
@@ -2467,12 +3016,14 @@ class BlockBoundGame(Interface):
             self._draw_survival_vitals(hotbar_pos, hotbar_surf.get_width())
             self.screen.blit(hotbar_surf, hotbar_pos)
 
-        # 5. Interactive Modal overlays (Inventory & Crafting Bench / Smelting Furnace / Storage Chest)
+        # 5. Interactive Modal overlays (Inventory & Crafting / Furnace / Storage Chest / Enchanting Table)
         if self.inventory_open:
             if self.active_modal == "furnace":
                 self._draw_furnace_modal()
             elif self.active_modal == "chest":
                 self._draw_chest_modal()
+            elif self.active_modal == "enchant":
+                self._draw_enchant_modal()
             else:
                 self._draw_inventory_modal()
 
@@ -2495,6 +3046,7 @@ class BlockBoundGame(Interface):
                 block_overlays=self._current_block_overlays(),
             )
             self._draw_underwater_tint()
+            self._draw_weather_overlay()
             self.particles.draw(self.screen, offset=(ox, oy))
             self.shockwaves.draw(self.screen, offset=(ox, oy))
             self._draw_hotbar_and_hud()

@@ -33,11 +33,16 @@ class WorldSaveManager:
             for (bx, by, bz), ch_store in getattr(game, "chests", {}).items()
         }
         respawn = getattr(game, "respawn_pos", None)
+        crops_payload = {
+            f"{bx},{by},{bz}": float(timer)
+            for (bx, by, bz), timer in getattr(game, "growing_crops", {}).items()
+        }
         payload = {
-            "version": 4,
+            "version": 5,
             "world_seed": int(game.world_seed),
             "world_type": game._current_biome_name(),
             "time_of_day": float(game.sky_dome.time_of_day),
+            "weather": str(getattr(game, "weather_mode", "clear")),
             "player": {
                 "x": float(px),
                 "y": float(py),
@@ -51,11 +56,14 @@ class WorldSaveManager:
                 "selected_slot": int(game.selected_slot),
                 "hp": float(getattr(game, "player_hp", 20.0)),
                 "hunger": float(getattr(game, "player_hunger", 20.0)),
+                "xp": float(getattr(game, "player_xp", 0.0)),
+                "xp_level": int(getattr(game, "player_level", 0)),
                 "respawn_pos": [float(respawn[0]), float(respawn[1]), float(respawn[2])] if respawn is not None else None,
             },
             "inventory": game.inventory.to_list(),
             "armor": game.inventory.armor_to_list(),
             "chests": chests_payload,
+            "crops": crops_payload,
             "overrides": overrides,
         }
         with open(target, "w", encoding="utf-8") as f:
@@ -113,6 +121,25 @@ class WorldSaveManager:
             game.player_hp = max(1.0, min(game.player_max_hp, float(player["hp"])))
         if hasattr(game, "player_hunger") and "hunger" in player:
             game.player_hunger = max(0.0, min(game.player_max_hunger, float(player["hunger"])))
+        if hasattr(game, "player_xp") and "xp" in player:
+            game.player_xp = max(0.0, float(player["xp"]))
+        if hasattr(game, "player_level") and "xp_level" in player:
+            game.player_level = max(0, int(player["xp_level"]))
+        if hasattr(game, "weather_mode") and "weather" in data:
+            w_mode = str(data["weather"])
+            if w_mode in ("clear", "rain", "thunder"):
+                game.weather_mode = w_mode
+
+        crops_raw = data.get("crops")
+        if hasattr(game, "growing_crops") and isinstance(crops_raw, dict):
+            game.growing_crops.clear()
+            for key_str, timer_val in crops_raw.items():
+                try:
+                    parts = [int(v) for v in str(key_str).split(",")]
+                    if len(parts) == 3:
+                        game.growing_crops[(parts[0], parts[1], parts[2])] = float(timer_val)
+                except Exception:
+                    continue
 
         inv_list = data.get("inventory")
         if isinstance(inv_list, list):

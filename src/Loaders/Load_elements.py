@@ -208,6 +208,57 @@ def _synthesize_fx(kind: str, sample_rate: int = 22050):
             )
             env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.1
             wave = chord * env * 0.18
+        elif kind == "xp":
+            dur = 0.12
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            bell = np.sin(2.0 * np.pi * np.linspace(920.0, 1380.0, n, dtype=np.float32) * t)
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 1.6
+            wave = bell * env * 0.16
+        elif kind == "levelup":
+            dur = 0.42
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            # Iconic ascending 3-note crystalline Minecraft Level-Up arpeggio!
+            freqs = np.where(t < 0.13, 523.25, np.where(t < 0.26, 659.25, 783.99)).astype(np.float32)
+            phase = 2.0 * np.pi * np.cumsum(freqs) / sample_rate
+            chime = 0.72 * np.sin(phase) + 0.28 * np.sin(phase * 2.0)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.7 * np.linspace(1.0, 0.35, n, dtype=np.float32)
+            wave = chime * env * 0.24
+        elif kind == "enchant":
+            dur = 0.36
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            shimmer = (
+                0.50 * np.sin(2.0 * np.pi * np.cumsum(np.linspace(440.0, 1180.0, n, dtype=np.float32)) / sample_rate)
+                + 0.35 * np.sin(2.0 * np.pi * np.cumsum(np.linspace(660.0, 1520.0, n, dtype=np.float32)) / sample_rate)
+            )
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.0
+            wave = shimmer * env * 0.22
+        elif kind == "thunder":
+            dur = 1.15
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            rumble = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=34)
+            sub = np.sin(2.0 * np.pi * np.cumsum(np.linspace(78.0, 28.0, n, dtype=np.float32)) / sample_rate)
+            env = (np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.6) * np.linspace(1.0, 0.12, n, dtype=np.float32)
+            wave = (rumble * 0.80 + sub * 0.45) * env * 0.32
+        elif kind == "till":
+            dur = 0.11
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            soil = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=8)
+            scrape = np.sin(2.0 * np.pi * np.linspace(210.0, 95.0, n, dtype=np.float32) * t)
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 1.5
+            wave = (soil * 0.65 + scrape * 0.35) * env * 0.20
+        elif kind == "bucket":
+            dur = 0.16
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            splash = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=6)
+            glug = np.sin(2.0 * np.pi * np.cumsum(np.linspace(180.0, 440.0, n, dtype=np.float32)) / sample_rate)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.2
+            wave = (splash * 0.50 + glug * 0.50) * env * 0.22
         elif kind == "ambient":
             # Gentle, seamless 4-second peaceful breeze + warm subtle harmonic pad
             dur = 4.0
@@ -374,6 +425,12 @@ class LoadElements:
         self.sound_door = _synthesize_fx("door")
         self.sound_armor = _synthesize_fx("armor")
         self.sound_sleep = _synthesize_fx("sleep")
+        self.sound_xp = _synthesize_fx("xp")
+        self.sound_levelup = _synthesize_fx("levelup")
+        self.sound_enchant = _synthesize_fx("enchant")
+        self.sound_thunder = _synthesize_fx("thunder")
+        self.sound_till = _synthesize_fx("till")
+        self.sound_bucket = _synthesize_fx("bucket")
         self.sound_ambient = _synthesize_fx("ambient")
         self._ambient_channel = None
 

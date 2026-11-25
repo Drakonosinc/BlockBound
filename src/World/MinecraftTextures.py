@@ -684,6 +684,108 @@ def _make_bed_side() -> Texture2D:
     return Texture2D(arr)
 
 
+def _make_tnt_top() -> Texture2D:
+    arr = _make_noise_rgb((168, 44, 36), spread=10, seed=241)
+    # Bundle of sticks + black gunpowder core + white spark fuse
+    arr[3:13, 3:13] = (44, 42, 46)
+    for px in (4, 7, 10):
+        arr[4:12, px:px + 2] = (182, 52, 40)
+    arr[6:10, 6:10] = (24, 24, 28)
+    arr[7:9, 7:9] = (242, 234, 206)
+    return Texture2D(arr)
+
+
+def _make_tnt_side() -> Texture2D:
+    arr = _make_noise_rgb((196, 46, 36), spread=12, seed=242)
+    # Vertical dynamite stick seams
+    for col in (0, 4, 8, 12):
+        arr[:, col] = (142, 30, 24)
+    # Classic bright white label band with crisp black "TNT" pixel letters!
+    arr[5:11, :] = (238, 236, 232)
+    arr[5, :] = (196, 194, 190)
+    arr[10, :] = (196, 194, 190)
+    blk = (22, 22, 26)
+    # 'T' (x=1..4)
+    arr[6, 1:4] = blk
+    arr[6:10, 2] = blk
+    # 'N' (x=6..10)
+    arr[6:10, 6] = blk
+    arr[7, 7] = blk
+    arr[8, 8] = blk
+    arr[6:10, 9] = blk
+    # 'T' (x=11..14)
+    arr[6, 11:14] = blk
+    arr[6:10, 12] = blk
+    return Texture2D(arr)
+
+
+def _make_enchanting_top() -> Texture2D:
+    # Dark obsidian corners + royal crimson arcane cloth + glowing turquoise/gold runes!
+    arr = _make_noise_rgb((28, 22, 44), spread=8, seed=243)
+    arr[2:14, 2:14] = (148, 24, 38)
+    arr[3:13, 3:13] = (176, 32, 48)
+    # Gold rune trim
+    arr[2, 2:14] = (236, 192, 56)
+    arr[13, 2:14] = (236, 192, 56)
+    arr[2:14, 2] = (236, 192, 56)
+    arr[2:14, 13] = (236, 192, 56)
+    # Open mystical spellbook in center
+    arr[5:11, 4:12] = (242, 234, 208)
+    arr[5:11, 7:9] = (128, 86, 46)
+    arr[6, 5:7] = (72, 224, 255)
+    arr[8, 5:7] = (176, 98, 255)
+    arr[6, 9:11] = (176, 98, 255)
+    arr[8, 9:11] = (72, 224, 255)
+    # Glowing diamond corner gems
+    for gx, gy in ((0, 0), (14, 0), (0, 14), (14, 14)):
+        arr[gy:gy + 2, gx:gx + 2] = (76, 232, 244)
+    return Texture2D(arr)
+
+
+def _make_enchanting_side() -> Texture2D:
+    arr = _make_noise_rgb((30, 22, 48), spread=10, seed=244)
+    arr[0:5, :] = (164, 28, 44)
+    arr[4, :] = (236, 192, 56)
+    # Diamond inlay accents in obsidian base
+    arr[7:10, 2:5] = (72, 224, 240)
+    arr[7:10, 11:14] = (72, 224, 240)
+    arr[12:16, :] = (20, 16, 34)
+    return Texture2D(arr)
+
+
+def _make_farmland_top() -> Texture2D:
+    arr = _make_noise_rgb((82, 52, 28), spread=9, seed=245)
+    # Rich moist tilled furrow rows!
+    for r in (2, 6, 10, 14):
+        arr[r:r + 2, :] = (54, 34, 18)
+    return Texture2D(arr)
+
+
+def _make_wheat_stage(stage: int) -> Texture2D:
+    """Translucent pixel-art Wheat crop texture for stages 1 (sprout), 2 (growing), 3 (golden ripe)."""
+    rgba = np.zeros((16, 16, 4), dtype=np.uint8)
+    if stage == 1:
+        top_row = 10
+        stem = (68, 164, 48, 255)
+        tip = (114, 206, 68, 255)
+    elif stage == 2:
+        top_row = 6
+        stem = (118, 174, 52, 255)
+        tip = (196, 198, 66, 255)
+    else:
+        top_row = 2
+        stem = (188, 152, 44, 255)
+        tip = (244, 212, 74, 255)
+    for col in (2, 5, 8, 11, 13):
+        h_off = (col * 3) % 2
+        r0 = max(1, top_row + h_off)
+        rgba[r0:16, col] = stem
+        rgba[r0:min(16, r0 + 4), col] = tip
+        if stage == 3 and col + 1 < 16:
+            rgba[r0 + 1:r0 + 4, col + 1] = tip
+    return Texture2D(rgba)
+
+
 def _make_furnace_top() -> Texture2D:
     arr = _make_noise_rgb((124, 124, 128), spread=12, seed=221)
     arr[0:2, :] = (76, 76, 80)
@@ -1010,6 +1112,120 @@ _BOOTS_GRID = [
     "................",
 ]
 
+_HOE_GRID = [
+    "................",
+    "......OOOOOO....",
+    ".....OHHHHHMO...",
+    ".....OMMMMMSO...",
+    "......OOOOOSO...",
+    "..........OSO...",
+    ".........OSOO...",
+    "........OSOO....",
+    ".......OSOO.....",
+    "......OSOO......",
+    ".....OSOO.......",
+    "....OSOO........",
+    "...OSOO.........",
+    "..OSOO..........",
+    "..OOO...........",
+    "................",
+]
+
+_FLINT_GRID = [
+    "................",
+    "................",
+    ".......OOOO.....",
+    "......OHHHHO....",
+    ".....OHMOOHO....",
+    "....OHMO..OO....",
+    "....OMMO........",
+    "....OMMO..OO....",
+    ".....OO..ODDO...",
+    "........ODFDDO..",
+    ".......ODFFFDDO.",
+    ".......ODFFFDDO.",
+    "........ODDDDO..",
+    ".........OOOO...",
+    "................",
+    "................",
+]
+
+_BUCKET_GRID = [
+    "................",
+    "................",
+    "....OOOOOOOO....",
+    "...OHLLLLLLHO...",
+    "..OHLLLLLLLLHO..",
+    "..OMMMMMMMMMMO..",
+    "..OMMHMMMMMMMO..",
+    "...OMHMMMMMMO...",
+    "...OMMMMMMDMO...",
+    "...OMMMMMDDMO...",
+    "....OMMMMDDMO...",
+    "....OMDDDDMO....",
+    ".....ODDDDO.....",
+    "......OOOO......",
+    "................",
+    "................",
+]
+
+_SEEDS_GRID = [
+    "................",
+    "................",
+    "................",
+    ".......OO.......",
+    "......OGGO......",
+    "....OO.OO.OO....",
+    "...OGGO..OGGO...",
+    "...OGDO..OGDO...",
+    "....OO.OO.OO....",
+    "......OGGO......",
+    "...OO.OGDO.OO...",
+    "..OGGO.OO.OGGO..",
+    "...OO......OO...",
+    "................",
+    "................",
+    "................",
+]
+
+_WHEAT_GRID = [
+    "................",
+    "...........OO...",
+    ".........OOHHO..",
+    "........OHMMHO..",
+    ".......OHMMMO...",
+    "......OHMMMO....",
+    ".....OHMMMO.....",
+    "....OHMMMO......",
+    "....OMMMO.......",
+    "...ODDDDO.......",
+    "..ODMMDO........",
+    "..ODDDO.........",
+    ".ODDO...........",
+    ".OOO............",
+    "................",
+    "................",
+]
+
+_BREAD_GRID = [
+    "................",
+    "................",
+    "................",
+    "................",
+    ".....OOOOOO.....",
+    "...OOHHHHHHOO...",
+    "..OHHHMMMMMHHO..",
+    ".OHMMHHMMHHMMMO.",
+    ".OMMMMMMMMMMDMO.",
+    ".OMDDDDDDDDDDMO.",
+    "..ODDDDDDDDDDO..",
+    "...OOOOOOOOOO...",
+    "................",
+    "................",
+    "................",
+    "................",
+]
+
 
 def _build_item_sprites() -> dict[str, np.ndarray]:
     stick = {"O": (28, 20, 14), "S": (146, 106, 56)}
@@ -1021,6 +1237,15 @@ def _build_item_sprites() -> dict[str, np.ndarray]:
         "iron_pickaxe": _draw_pixel_sprite(_PICKAXE_GRID, {**stick, "H": (244, 248, 255), "M": (196, 202, 212)}),
         "diamond_pickaxe": _draw_pixel_sprite(_PICKAXE_GRID, {**stick, "H": (172, 252, 255), "M": (62, 218, 228)}),
         "iron_axe": _draw_pixel_sprite(_AXE_GRID, {**stick, "H": (244, 248, 255), "M": (196, 202, 212)}),
+        "iron_hoe": _draw_pixel_sprite(_HOE_GRID, {**stick, "H": (244, 248, 255), "M": (196, 202, 212)}),
+        "flint_steel": _draw_pixel_sprite(_FLINT_GRID, {"O": (30, 32, 38), "H": (242, 246, 252), "M": (176, 182, 192), "D": (56, 58, 66), "F": (255, 176, 48)}),
+        "bucket": _draw_pixel_sprite(_BUCKET_GRID, {**iron_pal, "L": (118, 124, 136)}),
+        "water_bucket": _draw_pixel_sprite(_BUCKET_GRID, {**iron_pal, "L": (46, 136, 244)}),
+        "lava_bucket": _draw_pixel_sprite(_BUCKET_GRID, {**iron_pal, "L": (252, 128, 28)}),
+        "wheat_seeds": _draw_pixel_sprite(_SEEDS_GRID, {"O": (26, 54, 20), "G": (108, 196, 62), "D": (62, 134, 38)}),
+        "wheat": _draw_pixel_sprite(_WHEAT_GRID, {"O": (76, 56, 18), "H": (252, 226, 108), "M": (218, 182, 54), "D": (162, 126, 32)}),
+        "bread": _draw_pixel_sprite(_BREAD_GRID, {"O": (62, 34, 14), "H": (240, 192, 104), "M": (204, 144, 62), "D": (146, 92, 36)}),
+        "golden_apple": _draw_pixel_sprite(_APPLE_GRID, {"O": (74, 50, 10), "S": (126, 86, 44), "G": (108, 204, 72), "R": (246, 202, 46), "H": (255, 248, 168), "D": (194, 142, 20)}),
         "iron_sword": _draw_pixel_sprite(_SWORD_GRID, {**stick, "H": (246, 250, 255), "M": (196, 202, 212), "G": (118, 122, 134)}),
         "diamond_sword": _draw_pixel_sprite(_SWORD_GRID, {**stick, "H": (182, 254, 255), "M": (62, 218, 228), "G": (42, 148, 162)}),
         "bow": _draw_pixel_sprite(_BOW_GRID, {"O": (42, 26, 14), "W": (166, 118, 64), "A": (222, 226, 234)}),
@@ -1048,6 +1273,15 @@ ITEM_DEFS: dict[str, dict] = {
     "iron_pickaxe": {"name": "Iron Pickaxe", "kind": "tool", "tool_type": "pickaxe", "speed": 5.2, "damage": 5.0, "durability": 250, "max_stack": 1},
     "diamond_pickaxe": {"name": "Diamond Pickaxe", "kind": "tool", "tool_type": "pickaxe", "speed": 7.5, "damage": 5.5, "durability": 800, "max_stack": 1},
     "iron_axe": {"name": "Iron Axe", "kind": "tool", "tool_type": "axe", "speed": 4.8, "damage": 6.5, "durability": 250, "max_stack": 1},
+    "iron_hoe": {"name": "Iron Hoe", "kind": "tool", "tool_type": "hoe", "speed": 1.6, "damage": 4.0, "durability": 220, "max_stack": 1},
+    "flint_steel": {"name": "Flint & Steel", "kind": "tool", "tool_type": "flint_steel", "speed": 1.0, "damage": 4.0, "durability": 64, "max_stack": 1},
+    "bucket": {"name": "Iron Bucket", "kind": "bucket", "max_stack": 16},
+    "water_bucket": {"name": "Water Bucket", "kind": "bucket", "max_stack": 1},
+    "lava_bucket": {"name": "Lava Bucket", "kind": "bucket", "max_stack": 1},
+    "wheat_seeds": {"name": "Wheat Seeds", "kind": "seed", "max_stack": 64},
+    "wheat": {"name": "Golden Wheat", "kind": "material", "max_stack": 64},
+    "bread": {"name": "Fresh Bread", "kind": "food", "hunger": 6.0, "heal": 3.0, "max_stack": 64},
+    "golden_apple": {"name": "Golden Apple", "kind": "food", "hunger": 8.0, "heal": 10.0, "max_stack": 64},
     "iron_sword": {"name": "Iron Sword", "kind": "weapon", "tool_type": "sword", "speed": 1.2, "damage": 7.5, "durability": 250, "max_stack": 1},
     "diamond_sword": {"name": "Diamond Sword", "kind": "weapon", "tool_type": "sword", "speed": 1.3, "damage": 10.0, "durability": 800, "max_stack": 1},
     "bow": {"name": "Hunting Bow", "kind": "bow", "tool_type": "bow", "damage": 8.0, "durability": 160, "max_stack": 1},
@@ -1072,7 +1306,7 @@ ITEM_DEFS: dict[str, dict] = {
 _PICKAXE_TARGETS = {
     "stone", "cobblestone", "stone_bricks", "bricks", "coal_ore", "iron_ore",
     "gold_ore", "diamond_ore", "iron_block", "gold_block", "diamond_block",
-    "sandstone", "netherrack", "furnace",
+    "sandstone", "netherrack", "furnace", "enchanting_table",
 }
 _AXE_TARGETS = {"oak_log", "spruce_log", "oak_planks", "crafting_table", "bookshelf", "chest", "oak_door", "oak_door_open", "bed"}
 
@@ -1155,6 +1389,14 @@ class MinecraftTexturePack:
         self.tex_oak_door_open = _make_oak_door_open()
         self.tex_bed_top = _make_bed_top()
         self.tex_bed_side = _make_bed_side()
+        self.tex_tnt_top = _make_tnt_top()
+        self.tex_tnt_side = _make_tnt_side()
+        self.tex_enchanting_top = _make_enchanting_top()
+        self.tex_enchanting_side = _make_enchanting_side()
+        self.tex_farmland_top = _make_farmland_top()
+        self.tex_wheat_1 = _make_wheat_stage(1)
+        self.tex_wheat_2 = _make_wheat_stage(2)
+        self.tex_wheat_3 = _make_wheat_stage(3)
 
         # Ready-to-use PyForge3D VoxelMaterials
         self.GRASS = VoxelMaterial(
@@ -1395,6 +1637,49 @@ class MinecraftTexturePack:
             bottom_texture=self.tex_oak_planks,
             name="Red Bed",
         )
+        self.TNT = VoxelMaterial(
+            top_texture=self.tex_tnt_top,
+            side_texture=self.tex_tnt_side,
+            bottom_texture=self.tex_tnt_top,
+            name="TNT Explosive",
+        )
+        self.ENCHANTING_TABLE = VoxelMaterial(
+            top_texture=self.tex_enchanting_top,
+            side_texture=self.tex_enchanting_side,
+            bottom_texture=self.tex_bedrock,
+            emissive=0.28,
+            name="Enchanting Table",
+        )
+        self.FARMLAND = VoxelMaterial(
+            top_texture=self.tex_farmland_top,
+            side_texture=self.tex_dirt,
+            bottom_texture=self.tex_dirt,
+            name="Farmland",
+        )
+        self.WHEAT_1 = VoxelMaterial(
+            top_texture=self.tex_wheat_1,
+            side_texture=self.tex_wheat_1,
+            bottom_texture=self.tex_wheat_1,
+            solid=False,
+            alpha=215,
+            name="Wheat Sprouts",
+        )
+        self.WHEAT_2 = VoxelMaterial(
+            top_texture=self.tex_wheat_2,
+            side_texture=self.tex_wheat_2,
+            bottom_texture=self.tex_wheat_2,
+            solid=False,
+            alpha=225,
+            name="Growing Wheat",
+        )
+        self.WHEAT_3 = VoxelMaterial(
+            top_texture=self.tex_wheat_3,
+            side_texture=self.tex_wheat_3,
+            bottom_texture=self.tex_wheat_3,
+            solid=False,
+            alpha=235,
+            name="Ripe Wheat",
+        )
 
         # Canonical string ID registry for inventory, crafting, drops, and world save/load!
         self.MATERIALS_BY_ID: dict[str, VoxelMaterial] = {
@@ -1429,6 +1714,12 @@ class MinecraftTexturePack:
             "oak_door": self.OAK_DOOR,
             "oak_door_open": self.OAK_DOOR_OPEN,
             "bed": self.BED,
+            "tnt": self.TNT,
+            "enchanting_table": self.ENCHANTING_TABLE,
+            "farmland": self.FARMLAND,
+            "wheat_1": self.WHEAT_1,
+            "wheat_2": self.WHEAT_2,
+            "wheat_3": self.WHEAT_3,
             "bricks": self.BRICKS,
             "stone_bricks": self.STONE_BRICKS,
             "bookshelf": self.BOOKSHELF,
@@ -1459,6 +1750,12 @@ class MinecraftTexturePack:
             "oak_door": 0.62,
             "oak_door_open": 0.45,
             "bed": 0.35,
+            "tnt": 0.25,
+            "enchanting_table": 1.35,
+            "farmland": 0.38,
+            "wheat_1": 0.14,
+            "wheat_2": 0.14,
+            "wheat_3": 0.16,
             "oak_log": 0.72,
             "spruce_log": 0.72,
             "sandstone": 0.75,
@@ -1481,8 +1778,12 @@ class MinecraftTexturePack:
         self.DROP_BY_ID: dict[str, str | None] = {
             "grass": "dirt",
             "snow_grass": "dirt",
+            "farmland": "dirt",
             "stone": "cobblestone",
             "oak_door_open": "oak_door",
+            "wheat_1": "wheat_seeds",
+            "wheat_2": "wheat_seeds",
+            "wheat_3": "wheat",
             "bedrock": None,
             "water": None,
             "lava": None,

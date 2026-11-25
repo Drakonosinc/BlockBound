@@ -638,6 +638,150 @@ class TestBlockBound(unittest.TestCase):
             self.assertIsNotNone(self.game.respawn_pos)
             self.assertAlmostEqual(self.game.respawn_pos[0], saved_rp[0], places=2)
 
+    def test_15_phase6_weather_xp_enchanting_farming_tnt_buckets_structures_save_v5(self) -> None:
+        import tempfile
+        from World import CRAFTING_RECIPES
+
+        inv = self.game.inventory
+        craft_by_name = {r.name: r for r in CRAFTING_RECIPES}
+
+        # 1. Dynamic Weather cycling (Clear -> Rain -> Thunder -> Clear) + render verification
+        self.assertEqual(self.game.weather_mode, "clear")
+        self.assertEqual(self.game.cycle_weather(), "rain")
+        self.game.step_simulation(1.0 / 60.0, fly_mode=True)
+        self.game.render_frame()
+        self.assertEqual(self.game.cycle_weather(), "thunder")
+        self.game.step_simulation(1.0 / 60.0, fly_mode=True)
+        self.game.render_frame()
+
+        # 2. XP Gain, Level-Up & Arcane Enchanting Table!
+        self.game.add_xp(50.0)
+        self.assertGreaterEqual(self.game.player_level, 3)
+        lvl_before = self.game.player_level
+        # Enchant Stone Pickaxe (slot 8) with Efficiency I (index 0, cost 2 levels)
+        self.assertTrue(self.game.enchant_item("inv", 8, 0))
+        self.assertEqual(self.game.inventory.get_slot(8).enchantment, "efficiency")
+        self.assertEqual(self.game.player_level, lvl_before - 2)
+
+        # Place Enchanting Table -> dynamic light + right-click opens Enchanting modal!
+        bx, by, bz = 6, 15, 8
+        for ix in range(4, 10):
+            for iz in range(5, 11):
+                self.game.world.set_block(ix, by - 1, iz, MC_TEXTURES.GRASS)
+                for iy in (by, by + 1, by + 2):
+                    self.game.world.remove_block(ix, iy, iz)
+        self.game.world.set_block(bx, by, bz, MC_TEXTURES.ENCHANTING_TABLE)
+        self.game._refresh_dynamic_lights(0.5, force_scan=True)
+        self.assertGreater(len(self.game.renderer.dynamic_lights), 0)
+        self.game.body.position = (6.5, float(by) + 0.85, 5.5)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((6.5, float(by) + 0.5, 8.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.game.place_targeted_block()
+        self.assertEqual(self.game.active_modal, "enchant")
+        self.game.render_frame()
+        self.game.close_modal()
+
+        # 3. Farming (Iron Hoe -> Farmland -> Plant Wheat Seeds -> 3-stage Growth -> Harvest -> Bread & Golden Apple!)
+        inv.add_item("iron_ingot", 8)
+        inv.add_item("gold_ingot", 4)
+        self.assertTrue(inv.craft(craft_by_name["Iron Hoe"]))
+        hoe_slot = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == "iron_hoe")
+        inv.swap_slots(hoe_slot, 0)
+        self.game.selected_slot = 0
+        farm_pos = (5, by - 1, 8)
+        self.game.body.position = (5.5, float(by) + 0.85, 7.2)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((5.5, float(by - 1) + 0.95, 8.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.assertEqual(self.game.current_hit.block_pos, farm_pos)
+        self.assertTrue(self.game.place_targeted_block())
+        self.assertEqual(self.game.world.get_block(*farm_pos), MC_TEXTURES.FARMLAND)
+
+        seed_slot = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == "wheat_seeds")
+        inv.swap_slots(seed_slot, 1)
+        self.game.selected_slot = 1
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.assertTrue(self.game.place_targeted_block())
+        crop_pos = (5, by, 8)
+        self.assertEqual(self.game.world.get_block(*crop_pos), MC_TEXTURES.WHEAT_1)
+        self.assertIn(crop_pos, self.game.growing_crops)
+
+        # Advance growth through Stage 2 -> Stage 3 (Golden Ripe Wheat!)
+        self.game._update_crops(6.0)  # rain 2x = 12s -> WHEAT_2
+        self.assertEqual(self.game.world.get_block(*crop_pos), MC_TEXTURES.WHEAT_2)
+        self.game._update_crops(6.0)  # +12s = 24s -> WHEAT_3!
+        self.assertEqual(self.game.world.get_block(*crop_pos), MC_TEXTURES.WHEAT_3)
+
+        # Craft Bread & Golden Apple and verify eating Golden Apple restores massive HP!
+        inv.add_item("wheat", 3)
+        self.assertTrue(inv.craft(craft_by_name["Fresh Bread"]))
+        self.assertTrue(inv.craft(craft_by_name["Golden Apple"]))
+        ga_slot = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == "golden_apple")
+        inv.swap_slots(ga_slot, 2)
+        self.game.selected_slot = 2
+        self.game.player_hp = 8.0
+        self.game.player_hunger = 10.0
+        self.assertTrue(self.game.try_eat_held_food())
+        self.assertGreaterEqual(self.game.player_hp, 17.5)
+
+        # 4. Water Bucket Scoop & Pour!
+        self.assertTrue(inv.craft(craft_by_name["Iron Bucket"]))
+        b_slot = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == "bucket")
+        inv.swap_slots(b_slot, 3)
+        self.game.selected_slot = 3
+        water_pos = (7, by, 8)
+        self.game.world.set_block(*water_pos, MC_TEXTURES.WATER)
+        self.game.body.position = (7.5, float(by) + 0.85, 6.2)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((7.5, float(by) + 0.5, 8.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.assertEqual(self.game.current_hit.block_pos, water_pos)
+        self.assertTrue(self.game.place_targeted_block())
+        self.assertFalse(self.game.world.has_block(*water_pos))
+        self.assertGreaterEqual(inv.count_item("water_bucket"), 1)
+
+        # 5. Ignitable TNT + Chain-Reaction 3D Crater!
+        self.assertTrue(inv.craft(craft_by_name["TNT Explosive"]))
+        self.game.world.set_block(8, by, 9, MC_TEXTURES.TNT)
+        self.game.world.set_block(9, by, 9, MC_TEXTURES.TNT)
+        self.assertTrue(self.game.ignite_tnt(8, by, 9, fuse=0.05))
+        self.assertEqual(len(self.game.lit_tnts), 1)
+        self.game._update_lit_tnts(0.10)  # First detonates & chain-ignites adjacent TNT at (9, by, 9)!
+        self.assertEqual(len(self.game.lit_tnts), 1)
+        self.game._update_lit_tnts(0.80)  # Chain TNT detonates too!
+        self.assertEqual(len(self.game.lit_tnts), 0)
+
+        # 6. Procedural Structures + Loot Chest Auto-Stocking!
+        self.game.world.update_chunks_around(0.0, 0.0, load_radius=6, unload_radius=12, max_new_per_call=200, max_gen_ms=2000.0)
+        gen_chests = getattr(self.game._world_generator, "structure_chests", {})
+        self.assertGreater(len(gen_chests), 0)
+        st_pos = next(iter(gen_chests.keys()))
+        self.game._sync_structure_loot_chest(st_pos)
+        self.assertIn(st_pos, self.game.chests)
+        self.assertTrue(any(s is not None for s in self.game.chests[st_pos].slots))
+
+        # 7. WorldSave v5 Roundtrip (Enchantments, XP/Level, Weather, Growing Crops!)
+        self.game.world.set_block(5, by, 8, MC_TEXTURES.WHEAT_1)
+        self.game.growing_crops[(5, by, 8)] = 4.5
+        self.game.weather_mode = "rain"
+        saved_lvl = self.game.player_level
+        saved_xp = self.game.player_xp
+        with tempfile.TemporaryDirectory() as tmpdir:
+            save_path = os.path.join(tmpdir, "blockbound_v5_save.json")
+            self.assertTrue(self.game.save_world_action(path=save_path))
+            self.game.reset_world(regenerate=True)
+            self.assertEqual(self.game.player_level, 0)
+            self.assertEqual(self.game.weather_mode, "clear")
+            self.assertIsNone(self.game.inventory.get_slot(8).enchantment)
+
+            self.assertTrue(self.game.load_world_action(path=save_path))
+            self.assertEqual(self.game.player_level, saved_lvl)
+            self.assertAlmostEqual(self.game.player_xp, saved_xp, places=1)
+            self.assertEqual(self.game.weather_mode, "rain")
+            self.assertEqual(self.game.inventory.get_slot(8).enchantment, "efficiency")
+            self.assertIn((5, by, 8), self.game.growing_crops)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
