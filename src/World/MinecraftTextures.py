@@ -928,6 +928,91 @@ def _make_boss_face() -> Texture2D:
     return Texture2D(arr)
 
 
+def _make_beacon_tex() -> Texture2D:
+    # Crystalline glass border + obsidian base + radiant glowing Nether Star cyan-white core!
+    arr = _make_noise_rgb((152, 228, 246), spread=12, seed=261)
+    arr[0:2, :] = (212, 248, 255)
+    arr[:, 0:2] = (212, 248, 255)
+    arr[:, 14:16] = (176, 224, 242)
+    arr[13:16, :] = (32, 24, 48)  # obsidian base pedestal
+    arr[4:12, 4:12] = (62, 228, 238)
+    arr[5:11, 5:11] = (182, 252, 255)
+    arr[6:10, 6:10] = (252, 255, 255)
+    return Texture2D(arr)
+
+
+def _make_anvil_top() -> Texture2D:
+    arr = _make_noise_rgb((74, 76, 84), spread=10, seed=262)
+    arr[0:2, :] = (42, 44, 50)
+    arr[14:16, :] = (42, 44, 50)
+    arr[:, 0:3] = (52, 54, 60)
+    arr[:, 13:16] = (52, 54, 60)
+    arr[3:13, 4:12] = (104, 108, 118)
+    return Texture2D(arr)
+
+
+def _make_anvil_side() -> Texture2D:
+    arr = _make_noise_rgb((66, 68, 76), spread=9, seed=263)
+    # Classic heavy iron anvil silhouette with highlight rim & waist
+    arr[0:5, :] = (88, 92, 102)
+    arr[0:2, :] = (128, 132, 144)
+    arr[5:11, 0:4] = (34, 36, 42)
+    arr[5:11, 12:16] = (34, 36, 42)
+    arr[11:16, :] = (54, 56, 64)
+    arr[14:16, :] = (38, 40, 46)
+    return Texture2D(arr)
+
+
+def _make_ladder() -> Texture2D:
+    rgba = np.zeros((16, 16, 4), dtype=np.uint8)
+    rail = (146, 106, 56, 255)
+    dark = (94, 64, 30, 255)
+    rung = (176, 132, 74, 255)
+    # Two vertical wooden rails + 4 horizontal climb rungs
+    rgba[:, 2:5] = rail
+    rgba[:, 11:14] = rail
+    rgba[:, 2] = dark
+    rgba[:, 13] = dark
+    for ry in (2, 6, 10, 14):
+        rgba[ry:ry + 2, 2:14] = rung
+        rgba[ry + 1, 2:14] = dark
+    return Texture2D(rgba)
+
+
+def _make_beacon_beam() -> Texture2D:
+    rgba = np.zeros((16, 16, 4), dtype=np.uint8)
+    rgba[:, :] = (118, 242, 255, 135)
+    rgba[:, 4:12] = (218, 252, 255, 195)
+    rgba[:, 6:10] = (255, 255, 255, 225)
+    return Texture2D(rgba)
+
+
+def _make_villager_skin() -> Texture2D:
+    return Texture2D(_make_noise_rgb((196, 144, 114), spread=8, seed=264))
+
+
+def _make_villager_face() -> Texture2D:
+    arr = _make_villager_skin().rgb.copy()
+    # Classic unibrow + bright emerald-green trader eyes + iconic big blocky Villager nose!
+    arr[4, 2:14] = (86, 56, 36)
+    arr[5:7, 3:6] = (242, 246, 248)
+    arr[5:7, 4:6] = (46, 168, 72)
+    arr[5:7, 10:13] = (242, 246, 248)
+    arr[5:7, 10:12] = (46, 168, 72)
+    arr[7:13, 6:10] = (176, 122, 92)
+    arr[11:13, 6:10] = (146, 98, 72)
+    return Texture2D(arr)
+
+
+def _make_villager_robe() -> Texture2D:
+    arr = _make_noise_rgb((128, 76, 46), spread=10, seed=265)
+    # Emerald trader sash & gold belt buckle!
+    arr[:, 6:10] = (42, 138, 66)
+    arr[10:12, :] = (66, 42, 24)
+    arr[10:12, 7:9] = (244, 202, 54)
+    return Texture2D(arr)
+
+
 def _make_furnace_top() -> Texture2D:
     arr = _make_noise_rgb((124, 124, 128), spread=12, seed=221)
     arr[0:2, :] = (76, 76, 80)
@@ -1444,6 +1529,82 @@ _POTION_GRID = [
     "................",
 ]
 
+_EMERALD_GRID = [
+    "................",
+    "......OOOO......",
+    ".....OHHHHO.....",
+    "....OHHMMMHO....",
+    "...OHMMHHMMHO...",
+    "...OMMHMMMMMO...",
+    "...OMMMMMMMMO...",
+    "...OMMMMMMDMO...",
+    "...OMMMMMDDMO...",
+    "...OMMMMDDDMO...",
+    "....OMDDDDMO....",
+    ".....ODDDDO.....",
+    "......OOOO......",
+    "................",
+    "................",
+    "................",
+]
+
+_ROD_GRID = [
+    "................",
+    "...........OOO..",
+    "..........OSSO..",
+    ".........OSSOA..",
+    "........OSSO.A..",
+    ".......OSSO..A..",
+    "......OSSO...A..",
+    ".....OSSO....A..",
+    "....OSSO.....A..",
+    "...OSSO.....OAO.",
+    "..OSSO......ORO.",
+    ".OSSO.......OWO.",
+    ".OOO........OOO.",
+    "................",
+    "................",
+    "................",
+]
+
+_FISH_GRID = [
+    "................",
+    "................",
+    "................",
+    "......OOOOO.....",
+    "....OOHHHHHMO...",
+    "..OOHMMHHHHMMO..",
+    ".OOMEMMMMMMMMO.O",
+    ".OMMMMMMMMMMMOOO",
+    "..OMMMDDDDMMMOO.",
+    "...OODDDDDDMO..O",
+    ".....OOOOOOO....",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+]
+
+_SHIELD_GRID = [
+    "................",
+    "...OOOOOOOOOO...",
+    "..OIIIIIIIIIIO..",
+    "..OIWWWWWIIWIO..",
+    "..OIWDDWWIIWIO..",
+    "..OIWWWWWIIWIO..",
+    "..OIIIIIIIIIIO..",
+    "..OIWWWWWIIWIO..",
+    "..OIWDDWWIIWIO..",
+    "...OIWWWWWWIO...",
+    "...OIWDDDDWIO...",
+    "....OIWWWWIO....",
+    ".....OIIIIO.....",
+    "......OOOO......",
+    "................",
+    "................",
+]
+
 
 def _build_item_sprites() -> dict[str, np.ndarray]:
     stick = {"O": (28, 20, 14), "S": (146, 106, 56)}
@@ -1458,6 +1619,11 @@ def _build_item_sprites() -> dict[str, np.ndarray]:
         "iron_axe": _draw_pixel_sprite(_AXE_GRID, {**stick, "H": (244, 248, 255), "M": (196, 202, 212)}),
         "iron_hoe": _draw_pixel_sprite(_HOE_GRID, {**stick, "H": (244, 248, 255), "M": (196, 202, 212)}),
         "flint_steel": _draw_pixel_sprite(_FLINT_GRID, {"O": (30, 32, 38), "H": (242, 246, 252), "M": (176, 182, 192), "D": (56, 58, 66), "F": (255, 176, 48)}),
+        "fishing_rod": _draw_pixel_sprite(_ROD_GRID, {**stick, "A": (222, 228, 238), "R": (232, 42, 46), "W": (246, 248, 252)}),
+        "shield": _draw_pixel_sprite(_SHIELD_GRID, {"O": (32, 26, 22), "I": (198, 206, 218), "W": (164, 118, 62), "D": (118, 82, 40)}),
+        "emerald": _draw_pixel_sprite(_EMERALD_GRID, {"O": (12, 54, 24), "H": (152, 255, 178), "M": (34, 216, 86), "D": (18, 138, 52)}),
+        "raw_fish": _draw_pixel_sprite(_FISH_GRID, {"O": (26, 46, 58), "E": (16, 18, 24), "H": (172, 228, 242), "M": (94, 178, 198), "D": (54, 122, 146)}),
+        "cooked_fish": _draw_pixel_sprite(_FISH_GRID, {"O": (54, 30, 14), "E": (28, 20, 14), "H": (248, 196, 118), "M": (212, 132, 62), "D": (146, 82, 36)}),
         "bucket": _draw_pixel_sprite(_BUCKET_GRID, {**iron_pal, "L": (118, 124, 136)}),
         "water_bucket": _draw_pixel_sprite(_BUCKET_GRID, {**iron_pal, "L": (46, 136, 244)}),
         "lava_bucket": _draw_pixel_sprite(_BUCKET_GRID, {**iron_pal, "L": (252, 128, 28)}),
@@ -1500,6 +1666,11 @@ ITEM_DEFS: dict[str, dict] = {
     "iron_axe": {"name": "Iron Axe", "kind": "tool", "tool_type": "axe", "speed": 4.8, "damage": 6.5, "durability": 250, "max_stack": 1},
     "iron_hoe": {"name": "Iron Hoe", "kind": "tool", "tool_type": "hoe", "speed": 1.6, "damage": 4.0, "durability": 220, "max_stack": 1},
     "flint_steel": {"name": "Flint & Steel", "kind": "tool", "tool_type": "flint_steel", "speed": 1.0, "damage": 4.0, "durability": 64, "max_stack": 1},
+    "fishing_rod": {"name": "Fishing Rod", "kind": "rod", "tool_type": "rod", "speed": 1.0, "damage": 3.5, "durability": 96, "max_stack": 1},
+    "shield": {"name": "Battle Shield", "kind": "shield", "tool_type": "shield", "durability": 180, "max_stack": 1},
+    "emerald": {"name": "Emerald", "kind": "currency", "max_stack": 64},
+    "raw_fish": {"name": "Fresh Fish", "kind": "food", "hunger": 3.0, "heal": 1.5, "max_stack": 64},
+    "cooked_fish": {"name": "Grilled Salmon", "kind": "food", "hunger": 7.0, "heal": 4.0, "max_stack": 64},
     "bucket": {"name": "Iron Bucket", "kind": "bucket", "max_stack": 16},
     "water_bucket": {"name": "Water Bucket", "kind": "bucket", "max_stack": 1},
     "lava_bucket": {"name": "Lava Bucket", "kind": "bucket", "max_stack": 1},
@@ -1536,9 +1707,9 @@ ITEM_DEFS: dict[str, dict] = {
 
 _PICKAXE_TARGETS = {
     "stone", "cobblestone", "stone_bricks", "bricks", "coal_ore", "iron_ore",
-    "gold_ore", "diamond_ore", "redstone_ore", "iron_block", "gold_block", "diamond_block",
+    "gold_ore", "diamond_ore", "redstone_ore", "emerald_ore", "iron_block", "gold_block", "diamond_block",
     "sandstone", "netherrack", "furnace", "enchanting_table", "obsidian", "boss_altar",
-    "redstone_lamp", "redstone_lamp_on",
+    "redstone_lamp", "redstone_lamp_on", "anvil", "beacon",
 }
 _AXE_TARGETS = {"oak_log", "spruce_log", "oak_planks", "crafting_table", "bookshelf", "chest", "oak_door", "oak_door_open", "bed"}
 
@@ -1645,6 +1816,15 @@ class MinecraftTexturePack:
         self.tex_wolf_collar = _make_wolf_collar()
         self.tex_boss_body = _make_boss_body()
         self.tex_boss_face = _make_boss_face()
+        self.tex_emerald_ore = _make_ore(self.tex_stone.rgb, (26, 206, 78), (138, 255, 168), seed=149)
+        self.tex_beacon = _make_beacon_tex()
+        self.tex_beacon_beam = _make_beacon_beam()
+        self.tex_anvil_top = _make_anvil_top()
+        self.tex_anvil_side = _make_anvil_side()
+        self.tex_ladder = _make_ladder()
+        self.tex_villager_skin = _make_villager_skin()
+        self.tex_villager_face = _make_villager_face()
+        self.tex_villager_robe = _make_villager_robe()
 
         # Ready-to-use PyForge3D VoxelMaterials
         self.GRASS = VoxelMaterial(
@@ -2000,6 +2180,33 @@ class MinecraftTexturePack:
             emissive=0.42,
             name="Titan Summoning Altar",
         )
+        self.EMERALD_ORE = VoxelMaterial(
+            top_texture=self.tex_emerald_ore,
+            side_texture=self.tex_emerald_ore,
+            bottom_texture=self.tex_emerald_ore,
+            name="Emerald Ore",
+        )
+        self.BEACON = VoxelMaterial(
+            top_texture=self.tex_beacon,
+            side_texture=self.tex_beacon,
+            bottom_texture=self.tex_obsidian,
+            emissive=0.88,
+            name="Sky Beacon",
+        )
+        self.ANVIL = VoxelMaterial(
+            top_texture=self.tex_anvil_top,
+            side_texture=self.tex_anvil_side,
+            bottom_texture=self.tex_anvil_top,
+            name="Blacksmith Anvil",
+        )
+        self.LADDER = VoxelMaterial(
+            top_texture=self.tex_ladder,
+            side_texture=self.tex_ladder,
+            bottom_texture=self.tex_ladder,
+            solid=False,
+            alpha=235,
+            name="Wooden Ladder",
+        )
 
         # Canonical string ID registry for inventory, crafting, drops, and world save/load!
         self.MATERIALS_BY_ID: dict[str, VoxelMaterial] = {
@@ -2050,6 +2257,10 @@ class MinecraftTexturePack:
             "redstone_lamp": self.REDSTONE_LAMP,
             "redstone_lamp_on": self.REDSTONE_LAMP_ON,
             "boss_altar": self.BOSS_ALTAR,
+            "emerald_ore": self.EMERALD_ORE,
+            "beacon": self.BEACON,
+            "anvil": self.ANVIL,
+            "ladder": self.LADDER,
             "bricks": self.BRICKS,
             "stone_bricks": self.STONE_BRICKS,
             "bookshelf": self.BOOKSHELF,
@@ -2096,6 +2307,10 @@ class MinecraftTexturePack:
             "redstone_lamp": 0.55,
             "redstone_lamp_on": 0.55,
             "boss_altar": 1.60,
+            "emerald_ore": 1.45,
+            "beacon": 1.15,
+            "anvil": 1.40,
+            "ladder": 0.25,
             "oak_log": 0.72,
             "spruce_log": 0.72,
             "sandstone": 0.75,
@@ -2125,6 +2340,7 @@ class MinecraftTexturePack:
             "wheat_2": "wheat_seeds",
             "wheat_3": "wheat",
             "redstone_ore": "redstone_dust",
+            "emerald_ore": "emerald",
             "redstone_wire": "redstone_dust",
             "redstone_wire_on": "redstone_dust",
             "lever_on": "lever",

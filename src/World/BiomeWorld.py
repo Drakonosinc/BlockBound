@@ -204,15 +204,17 @@ class InfiniteBiomeGenerator:
 
     def _pick_stone_or_ore(self, wx: int, wy: int, wz: int) -> VoxelMaterial:
         ore_roll = float(hash_3d(wx, wy, wz, seed=self.seed + 909))
-        if wy <= 3 and ore_roll < 0.035:
+        if wy <= 3 and ore_roll < 0.032:
             return MC_TEXTURES.DIAMOND_ORE
-        if wy <= 4 and ore_roll < 0.070:
+        if wy <= 4 and ore_roll < 0.052:
+            return MC_TEXTURES.EMERALD_ORE
+        if wy <= 4 and ore_roll < 0.082:
             return MC_TEXTURES.REDSTONE_ORE
-        if wy <= 5 and ore_roll < 0.105:
+        if wy <= 5 and ore_roll < 0.115:
             return MC_TEXTURES.GOLD_ORE
-        if wy <= 8 and ore_roll < 0.165:
+        if wy <= 8 and ore_roll < 0.175:
             return MC_TEXTURES.IRON_ORE
-        if ore_roll < 0.235:
+        if ore_roll < 0.240:
             return MC_TEXTURES.COAL_ORE
         return MC_TEXTURES.STONE
 

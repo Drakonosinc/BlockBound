@@ -177,6 +177,8 @@ class Mob3D:
             self.max_hp = 14.0
         elif self.species == "wolf":
             self.max_hp = 12.0
+        elif self.species == "villager":
+            self.max_hp = 16.0
         else:
             self.max_hp = 8.0
         self.hp: float = self.max_hp
@@ -221,6 +223,9 @@ class Mob3D:
         elif self.species == "wolf":
             h_mob = 0.92
             self.body = VoxelPhysicsBody(position=(px, feet_y + h_mob * 0.5, pz), width=0.62, height=h_mob, depth=0.68, jump_speed=7.2)
+        elif self.species == "villager":
+            h_mob = 1.82
+            self.body = VoxelPhysicsBody(position=(px, feet_y + h_mob * 0.5, pz), width=0.58, height=h_mob, depth=0.58, jump_speed=7.0)
         elif self.species == "sheep":
             h_mob = 1.18
             self.body = VoxelPhysicsBody(position=(px, feet_y + h_mob * 0.5, pz), width=0.72, height=h_mob, depth=0.72, jump_speed=6.8)
@@ -446,6 +451,58 @@ class Mob3D:
                 "leg_l": leg_l,
                 "leg_r": leg_r,
             }
+        elif self.species == "villager":
+            robe = MC_TEXTURES.tex_villager_robe
+            skin = MC_TEXTURES.tex_villager_skin
+            head = Primitives.textured_box(
+                0.44, 0.52, 0.44,
+                front_texture=MC_TEXTURES.tex_villager_face,
+                side_texture=skin,
+                top_texture=skin,
+                bottom_texture=skin,
+            )
+            torso = Primitives.textured_box(
+                0.48, 0.72, 0.30,
+                side_texture=robe,
+                top_texture=robe,
+                bottom_texture=robe,
+            )
+            arm_l = Primitives.textured_box(
+                0.18, 0.52, 0.20,
+                side_texture=robe,
+                top_texture=robe,
+                bottom_texture=skin,
+                pivot_offset=(0.0, -0.22, 0.0),
+            )
+            arm_r = Primitives.textured_box(
+                0.18, 0.52, 0.20,
+                side_texture=robe,
+                top_texture=robe,
+                bottom_texture=skin,
+                pivot_offset=(0.0, -0.22, 0.0),
+            )
+            leg_l = Primitives.textured_box(
+                0.20, 0.62, 0.22,
+                side_texture=robe,
+                top_texture=robe,
+                bottom_texture=robe,
+                pivot_offset=(0.0, -0.31, 0.0),
+            )
+            leg_r = Primitives.textured_box(
+                0.20, 0.62, 0.22,
+                side_texture=robe,
+                top_texture=robe,
+                bottom_texture=robe,
+                pivot_offset=(0.0, -0.31, 0.0),
+            )
+            self.parts = {
+                "head": head,
+                "torso": torso,
+                "arm_l": arm_l,
+                "arm_r": arm_r,
+                "leg_l": leg_l,
+                "leg_r": leg_r,
+            }
         elif self.species == "sheep":
             wool = MC_TEXTURES.tex_sheep_wool
             head = Primitives.textured_box(
@@ -569,6 +626,8 @@ class Mob3D:
             return "bone"
         if self.species == "nether_boss":
             return "nether_star"
+        if self.species == "villager":
+            return "emerald"
         return "raw_pork"
 
     def _sync_part_transforms(self) -> None:
@@ -626,6 +685,14 @@ class Mob3D:
             _place("arm_r", +0.68, 1.88, 0.0, rx=0.95 - arm_sway)
             _place("leg_l", -0.24, 0.96, 0.0, rx=swing * 0.8)
             _place("leg_r", +0.24, 0.96, 0.0, rx=-swing * 0.8)
+        elif self.species == "villager":
+            _place("torso", 0.0, 0.96, 0.0)
+            _place("head", 0.0, 1.56, 0.0, rx=math.sin(self.walk_phase * 0.5) * 0.04)
+            # Classic crossed Villager trader sleeves held gently forward
+            _place("arm_l", -0.32, 1.18, 0.0, rx=0.68)
+            _place("arm_r", +0.32, 1.18, 0.0, rx=0.68)
+            _place("leg_l", -0.12, 0.62, 0.0, rx=swing * 0.7)
+            _place("leg_r", +0.12, 0.62, 0.0, rx=-swing * 0.7)
         elif self.species == "sheep":
             _place("torso", 0.0, 0.72, 0.0)
             _place("head", 0.0, 0.88, -0.56, rx=math.sin(self.walk_phase * 0.5) * 0.08)
@@ -1016,7 +1083,7 @@ class MobManager:
             return
         if world.has_block(sx, top_y + 1, sz) or world.has_block(sx, top_y + 2, sz):
             return
-        species = self.rng.choice(hostile_pool) if spawn_hostile else self.rng.choice(("sheep", "sheep", "pig", "pig", "wolf"))
+        species = self.rng.choice(hostile_pool) if spawn_hostile else self.rng.choice(("sheep", "sheep", "pig", "pig", "wolf", "villager"))
         self.spawn_mob(species, (sx + 0.5, float(top_y + 1.05), sz + 0.5), scene)
 
     def raycast_mob(

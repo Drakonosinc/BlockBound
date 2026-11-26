@@ -11,6 +11,7 @@ from .BiomeWorld import (
 from .Inventory import (
     ARMOR_SLOTS,
     BACKPACK_SLOTS,
+    BEACON_POWERS,
     CHEST_SLOTS,
     CRAFTING_RECIPES,
     ENCHANTMENT_DEFS,
@@ -18,6 +19,7 @@ from .Inventory import (
     MAX_STACK_SIZE,
     SMELTING_RECIPES,
     TOTAL_SLOTS,
+    VILLAGER_TRADES,
     ChestStorage,
     CraftingRecipe,
     DroppedItem3D,
@@ -32,6 +34,7 @@ from .WorldSave import WorldSaveManager
 __all__ = [
     "ARMOR_SLOTS",
     "BACKPACK_SLOTS",
+    "BEACON_POWERS",
     "BIOME_PRESETS",
     "CHEST_SLOTS",
     "CRAFTING_RECIPES",
@@ -43,6 +46,7 @@ __all__ = [
     "MC_TEXTURES",
     "SMELTING_RECIPES",
     "TOTAL_SLOTS",
+    "VILLAGER_TRADES",
     "WORLD_PRESET_NAMES",
     "Arrow3D",
     "BiomeWorldBuilder",

@@ -308,6 +308,54 @@ def _synthesize_fx(kind: str, sample_rate: int = 22050):
             fanfare = 0.70 * np.sin(ph) + 0.30 * np.sin(ph * 2.0)
             env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.6
             wave = fanfare * env * 0.24
+        elif kind == "anvil":
+            dur = 0.28
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            # Crisp metallic Blacksmith hammer-on-anvil ring!
+            ring = (
+                0.55 * np.sin(2.0 * np.pi * 1120.0 * t)
+                + 0.35 * np.sin(2.0 * np.pi * 1680.0 * t)
+                + 0.25 * np.sin(2.0 * np.pi * 540.0 * t)
+            )
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 1.8
+            wave = ring * env * 0.26
+        elif kind == "villager":
+            dur = 0.20
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            # Friendly warm nasal Villager "hrmmm!" chime
+            hmm = np.sin(2.0 * np.pi * np.cumsum(np.linspace(210.0, 185.0, n, dtype=np.float32)) / sample_rate)
+            h2 = np.sin(2.0 * np.pi * np.cumsum(np.linspace(420.0, 370.0, n, dtype=np.float32)) / sample_rate) * 0.4
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.9
+            wave = (hmm + h2) * env * 0.20
+        elif kind == "beacon":
+            dur = 0.55
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            beam = (
+                0.50 * np.sin(2.0 * np.pi * 440.0 * t)
+                + 0.35 * np.sin(2.0 * np.pi * 660.0 * t)
+                + 0.25 * np.sin(2.0 * np.pi * 880.0 * t)
+            )
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.7
+            wave = beam * env * 0.22
+        elif kind == "fish_splash":
+            dur = 0.24
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            splash = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=5)
+            plop = np.sin(2.0 * np.pi * np.cumsum(np.linspace(240.0, 740.0, n, dtype=np.float32)) / sample_rate)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.1
+            wave = (splash * 0.65 + plop * 0.45) * env * 0.24
+        elif kind == "shield_block":
+            dur = 0.16
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            clang = np.sin(2.0 * np.pi * 380.0 * t) * 0.55 + np.sin(2.0 * np.pi * 760.0 * t) * 0.35
+            thud = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=10) * 0.4
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 2.0
+            wave = (clang + thud) * env * 0.26
         elif kind == "ambient":
             # Gentle, seamless 4-second peaceful breeze + warm subtle harmonic pad
             dur = 4.0
@@ -486,6 +534,11 @@ class LoadElements:
         self.sound_potion = _synthesize_fx("potion")
         self.sound_boss_roar = _synthesize_fx("boss_roar")
         self.sound_achievement = _synthesize_fx("achievement")
+        self.sound_anvil = _synthesize_fx("anvil")
+        self.sound_villager = _synthesize_fx("villager")
+        self.sound_beacon = _synthesize_fx("beacon")
+        self.sound_fish_splash = _synthesize_fx("fish_splash")
+        self.sound_shield_block = _synthesize_fx("shield_block")
         self.sound_ambient = _synthesize_fx("ambient")
         self._ambient_channel = None
 

@@ -913,6 +913,162 @@ class TestBlockBound(unittest.TestCase):
             self.assertGreater(self.game.active_potions.get("speed", 0.0), 30.0)
             self.assertTrue(any(m.species == "wolf" and m.tamed for m in self.game.mob_manager.mobs))
 
+    def test_17_phase8_villager_trading_beacon_anvil_fishing_ladders_shield_save_v7(self) -> None:
+        import json
+        import tempfile
+        from World import CRAFTING_RECIPES, SMELTING_RECIPES
+
+        inv = self.game.inventory
+        craft_by_name = {r.name: r for r in CRAFTING_RECIPES}
+        smelt_by_name = {r.name: r for r in SMELTING_RECIPES}
+
+        # Clean flat stone platform for deterministic Phase 8 assertions
+        by = 15
+        for ix in range(3, 14):
+            for iz in range(4, 13):
+                self.game.world.set_block(ix, by - 1, iz, MC_TEXTURES.STONE)
+                for iy in range(by, by + 6):
+                    self.game.world.remove_block(ix, iy, iz)
+
+        # 1. Friendly Villager Spawn + Right-Click Trading Post + Emerald Trades (+3 XP & Master Trader!)
+        self.game.mob_manager.clear()
+        vil = self.game.mob_manager.spawn_mob("villager", (6.5, float(by), 8.2), self.game.scene)
+        self.assertFalse(vil.hostile)
+        self.assertEqual(len(vil.parts), 6)
+        self.game.body.position = (6.5, float(by) + 0.85, 6.0)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((6.5, float(by) + 1.0, 8.2))
+        self.assertTrue(self.game.try_tame_or_feed_wolf())
+        self.assertEqual(self.game.active_modal, "trade")
+        inv.add_item("wheat", 12)
+        self.assertTrue(self.game.execute_villager_trade(0))  # 6x Wheat -> 1x Emerald
+        self.assertGreaterEqual(inv.count_item("emerald"), 1)
+        self.assertIn("master_trader", self.game.unlocked_achievements)
+        self.assertTrue(self.game.execute_villager_trade(4))  # 1x Emerald -> Fishing Rod
+        self.assertGreaterEqual(inv.count_item("fishing_rod"), 1)
+        self.game.render_frame()  # renders Trade modal cleanly
+        self.game.close_modal()
+
+        # 2. Endgame Sky Beacon + 22-block Cyan 3D Sky Beam + Dynamic Cyan Light + Aura Picker!
+        inv.add_item("nether_star", 1)
+        inv.add_item("glass", 5)
+        inv.add_item("obsidian", 3)
+        self.assertTrue(inv.craft(craft_by_name["Sky Beacon"]))
+        b_idx = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == "beacon")
+        inv.swap_slots(b_idx, 0)
+        self.game.selected_slot = 0
+        self.game.body.position = (6.5, float(by) + 0.85, 5.2)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((6.5, float(by - 1) + 0.9, 8.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.assertTrue(self.game.place_targeted_block())
+        beacon_pos = next(iter(self.game.active_beacons.keys()))
+        self.assertEqual(self.game.world.get_block(*beacon_pos), MC_TEXTURES.BEACON)
+        self.assertIn("beacon_builder", self.game.unlocked_achievements)
+        self.game._refresh_dynamic_lights(0.0, force_scan=True)
+        self.assertIn(beacon_pos, self.game._beacon_beams)
+        self.assertTrue(any(l.color == (118, 242, 255) for l in self.game.renderer.dynamic_lights))
+        self.game.open_modal("beacon", beacon_pos=beacon_pos)
+        self.assertTrue(self.game.set_beacon_power(beacon_pos, "strength"))
+        self.assertIn("strength", self.game.get_active_beacon_auras())
+        self.game.render_frame()  # renders Sky Beacon Aura Picker modal cleanly
+        self.game.close_modal()
+
+        # 3. Blacksmith Anvil: Repair Damaged Tool (1 LVL) + Upgrade Tier I -> Tier II Enchant (3 LVL)!
+        inv.add_item("iron_block", 3)
+        inv.add_item("iron_ingot", 4)
+        self.assertTrue(inv.craft(craft_by_name["Blacksmith Anvil"]))
+        self.game.world.set_block(8, by, 8, MC_TEXTURES.ANVIL)
+        self.game.body.position = (8.5, float(by) + 0.85, 5.8)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((8.5, float(by) + 0.5, 8.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.game.place_targeted_block()
+        self.assertEqual(self.game.active_modal, "anvil")
+        pick = inv.get_slot(8)  # Starter Stone Pickaxe
+        pick.durability = 35
+        pick.enchantment = "efficiency"
+        pick.enchant_level = 1
+        self.game.player_level = 6
+        self.assertTrue(self.game.anvil_repair_item("inv", 8))
+        self.assertEqual(pick.durability, pick.max_durability)
+        self.assertEqual(self.game.player_level, 5)
+        self.assertIn("master_smith", self.game.unlocked_achievements)
+        self.assertTrue(self.game.anvil_upgrade_item("inv", 8))
+        self.assertEqual(pick.enchant_level, 2)
+        self.assertIn("II", pick.name)
+        self.assertEqual(self.game.player_level, 2)
+        self.game.render_frame()  # renders Blacksmith Anvil modal cleanly
+        self.game.close_modal()
+
+        # 4. Interactive 3D Bobber Fishing + Furnace Grill Salmon!
+        self.game.world.set_block(10, by - 1, 8, MC_TEXTURES.WATER)
+        self.game.world.set_block(10, by - 1, 9, MC_TEXTURES.WATER)
+        self.game.world.set_block(11, by - 1, 9, MC_TEXTURES.WATER)
+        rod_idx = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == "fishing_rod")
+        inv.swap_slots(rod_idx, 1)
+        self.game.selected_slot = 1
+        self.game.body.position = (10.5, float(by) + 0.85, 7.2)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((10.5, float(by) - 0.05, 9.5))
+        self.assertTrue(self.game.try_cast_or_reel_fishing_rod())
+        self.assertIsNotNone(self.game._fishing_bobber)
+        self.game._fishing_bobber["wait"] = 0.01
+        self.game._update_fishing(0.05)
+        self.assertTrue(self.game._fishing_bobber["biting"])
+        self.assertTrue(self.game.try_cast_or_reel_fishing_rod())
+        self.assertIsNone(self.game._fishing_bobber)
+        self.assertIn("angler", self.game.unlocked_achievements)
+        inv.add_item("raw_fish", 2)
+        inv.add_item("coal_ore", 1)
+        self.assertTrue(inv.craft(smelt_by_name["Grill Salmon"]))
+        self.assertGreaterEqual(inv.count_item("cooked_fish"), 2)
+
+        # 5. Climbable Wooden Ladders Physics!
+        inv.add_item("oak_planks", 6)
+        self.assertTrue(inv.craft(craft_by_name["Wooden Ladder"]))
+        for ly in range(by, by + 4):
+            self.game.world.set_block(4, ly, 8, MC_TEXTURES.LADDER)
+            self.game.world.set_block(4, ly, 9, MC_TEXTURES.STONE)
+        self.game.body.position = (4.5, float(by) + 0.85, 8.5)
+        self.game.body.vy = 0.0
+        self.game.camera.pitch = 0.25
+        start_y = self.game.body.aabb.y
+        for _ in range(10):
+            self.game.step_simulation(0.04, move_x=0.0, move_z=3.0, swim_up=True, fly_mode=False)
+        self.assertGreater(self.game.body.aabb.y, start_y + 0.6)
+
+        # 6. Parry Battle Shield ([Q] Guard blocking 80% damage) + 14-card Advancements Render!
+        inv.add_item("oak_planks", 4)
+        inv.add_item("iron_ingot", 2)
+        self.assertTrue(inv.craft(craft_by_name["Battle Shield"]))
+        self.game.inventory.armor = [None, None, None, None]
+        self.game.player_hp = 20.0
+        self.game.shield_blocking = True
+        self.game.damage_player(10.0)
+        self.assertAlmostEqual(self.game.player_hp, 18.0, places=1)
+        self.game.render_frame()  # renders raised first-person Battle Shield + Beacon Aura pill + Sky Beam!
+        self.game.open_modal("advancements")
+        self.game.render_frame()  # renders all 14 Advancements cleanly
+        self.game.close_modal()
+
+        # 7. WorldSave v7 Roundtrip (Active Sky Beacons, Tier II Enchantments & Phase 8 Achievements!)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            save_path = os.path.join(tmpdir, "blockbound_v7_save.json")
+            self.assertTrue(self.game.save_world_action(path=save_path))
+            with open(save_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            self.assertEqual(raw["version"], 7)
+            self.game.reset_world(regenerate=True)
+            self.assertEqual(len(self.game.active_beacons), 0)
+            self.assertEqual(self.game.inventory.get_slot(8).enchant_level, 1)
+            self.assertTrue(self.game.load_world_action(path=save_path))
+            self.assertEqual(self.game.active_beacons.get(beacon_pos), "strength")
+            self.assertEqual(self.game.inventory.get_slot(8).enchantment, "efficiency")
+            self.assertEqual(self.game.inventory.get_slot(8).enchant_level, 2)
+            for aid in ("master_trader", "beacon_builder", "master_smith", "angler"):
+                self.assertIn(aid, self.game.unlocked_achievements)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

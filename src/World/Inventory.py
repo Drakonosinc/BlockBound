@@ -22,6 +22,7 @@ class ItemStack:
     durability: int | None = None
     max_durability: int | None = None
     enchantment: str | None = None
+    enchant_level: int = 1
 
     def __post_init__(self) -> None:
         if self.max_durability is None:
@@ -61,7 +62,7 @@ class ItemStack:
     def armor_defense(self) -> int:
         base = MC_TEXTURES.get_armor_defense(self.item_id)
         if base > 0 and self.enchantment == "protection":
-            return base + 2
+            return base + (4 if self.enchant_level >= 2 else 2)
         return base
 
     @property
@@ -105,14 +106,26 @@ class ItemStack:
         return m is not None and m.get("kind") == "tame"
 
     @property
+    def is_rod(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("kind") == "rod"
+
+    @property
+    def is_shield(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("kind") == "shield"
+
+    @property
     def is_enchanted(self) -> bool:
         return bool(self.enchantment)
 
     @property
     def enchant_label(self) -> str:
+        roman = "II" if self.enchant_level >= 2 else "I"
         for ed in ENCHANTMENT_DEFS:
             if ed["id"] == self.enchantment:
-                return str(ed["name"])
+                base_n = str(ed["name"]).rsplit(" ", 1)[0]
+                return f"{base_n} {roman}"
         return ""
 
     @property
@@ -131,11 +144,13 @@ class ItemStack:
         return max(0.0, min(1.0, self.durability / self.max_durability))
 
     def damage_tool(self, amount: int = 1) -> bool:
-        """Reduce durability by `amount` (respecting Unbreaking enchantment). Returns True if broke."""
+        """Reduce durability by `amount` (respecting Unbreaking I/II enchantment). Returns True if broke."""
         if self.durability is None or self.max_durability is None:
             return False
-        if self.enchantment == "unbreaking" and random.random() < 0.50:
-            return False
+        if self.enchantment == "unbreaking":
+            skip_p = 0.75 if self.enchant_level >= 2 else 0.50
+            if random.random() < skip_p:
+                return False
         self.durability -= int(amount)
         return self.durability <= 0
 
@@ -193,6 +208,11 @@ CRAFTING_RECIPES: list[CraftingRecipe] = [
     CraftingRecipe("Redstone Lever", "lever", 2, (("cobblestone", 1), ("oak_planks", 1))),
     CraftingRecipe("Redstone Lamp", "redstone_lamp", 2, (("glowstone", 1), ("redstone_dust", 2))),
     CraftingRecipe("Titan Altar", "boss_altar", 1, (("obsidian", 4), ("diamond", 2), ("gold_ingot", 2))),
+    CraftingRecipe("Sky Beacon", "beacon", 1, (("nether_star", 1), ("glass", 5), ("obsidian", 3))),
+    CraftingRecipe("Blacksmith Anvil", "anvil", 1, (("iron_block", 3), ("iron_ingot", 4))),
+    CraftingRecipe("Fishing Rod", "fishing_rod", 1, (("oak_planks", 3), ("wool", 2))),
+    CraftingRecipe("Wooden Ladder", "ladder", 4, (("oak_planks", 6),)),
+    CraftingRecipe("Battle Shield", "shield", 1, (("oak_planks", 4), ("iron_ingot", 2))),
     CraftingRecipe("Healing Potion", "healing_potion", 1, (("glass", 1), ("apple", 1), ("redstone_dust", 1))),
     CraftingRecipe("Speed Potion", "speed_potion", 1, (("glass", 1), ("wheat", 1), ("redstone_dust", 1))),
     CraftingRecipe("Strength Potion", "strength_potion", 1, (("glass", 1), ("gold_ingot", 1), ("redstone_dust", 1))),
@@ -230,9 +250,31 @@ SMELTING_RECIPES: list[CraftingRecipe] = [
     CraftingRecipe("Smelt Gold Ingot", "gold_ingot", 2, (("gold_ore", 1), ("coal_ore", 1))),
     CraftingRecipe("Refine Diamond", "diamond", 2, (("diamond_ore", 1), ("coal_ore", 1))),
     CraftingRecipe("Cook Porkchop", "cooked_pork", 2, (("raw_pork", 2), ("coal_ore", 1))),
+    CraftingRecipe("Grill Salmon", "cooked_fish", 2, (("raw_fish", 2), ("coal_ore", 1))),
     CraftingRecipe("Smelt Glass", "glass", 4, (("sand", 4), ("coal_ore", 1))),
     CraftingRecipe("Smooth Stone", "stone", 4, (("cobblestone", 4), ("coal_ore", 1))),
     CraftingRecipe("Make Charcoal", "coal_ore", 2, (("oak_log", 2), ("oak_planks", 1))),
+]
+
+
+# Villager Trading Post offers (Sell harvest/ores for Emeralds, Buy rare gear with Emeralds!)
+VILLAGER_TRADES: list[CraftingRecipe] = [
+    CraftingRecipe("Sell Wheat for Emerald", "emerald", 1, (("wheat", 6),)),
+    CraftingRecipe("Sell Coal for Emerald", "emerald", 1, (("coal_ore", 8),)),
+    CraftingRecipe("Sell Iron for Emeralds", "emerald", 2, (("iron_ingot", 4),)),
+    CraftingRecipe("Buy 12x Arrows", "arrow", 12, (("emerald", 1),)),
+    CraftingRecipe("Buy Fishing Rod", "fishing_rod", 1, (("emerald", 1),)),
+    CraftingRecipe("Buy Golden Apple", "golden_apple", 1, (("emerald", 2),)),
+    CraftingRecipe("Buy 2x Obsidian", "obsidian", 2, (("emerald", 2),)),
+    CraftingRecipe("Buy Diamond Pickaxe", "diamond_pickaxe", 1, (("emerald", 3),)),
+]
+
+
+BEACON_POWERS: list[tuple[str, str, str, tuple[int, int, int]]] = [
+    ("speed", "Beacon Swiftness", "+30% Movement Speed within 24m", (56, 208, 246)),
+    ("haste", "Beacon Haste", "+45% Faster Mining within 24m", (250, 204, 56)),
+    ("regen", "Beacon Regeneration", "Continuous HP Healing within 24m", (248, 113, 133)),
+    ("strength", "Beacon Strength", "+4.0 Bonus Combat Damage within 24m", (255, 146, 56)),
 ]
 
 
@@ -248,6 +290,7 @@ def _serialize_slot_list(slots: list[ItemStack | None]) -> list[dict | None]:
                 rec["max_durability"] = int(st.max_durability)
             if st.enchantment:
                 rec["enchantment"] = str(st.enchantment)
+                rec["enchant_level"] = int(st.enchant_level)
             out.append(rec)
     return out
 
@@ -264,7 +307,8 @@ def _deserialize_slot_list(data: list[dict | None], capacity: int) -> list[ItemS
             dur = int(entry["durability"]) if "durability" in entry and entry["durability"] is not None else None
             mdur = int(entry["max_durability"]) if "max_durability" in entry and entry["max_durability"] is not None else None
             ench = str(entry["enchantment"]) if entry.get("enchantment") else None
-            slots[idx] = ItemStack(item_id=iid, count=cnt, durability=dur, max_durability=mdur, enchantment=ench)
+            elvl = max(1, min(2, int(entry.get("enchant_level", 1))))
+            slots[idx] = ItemStack(item_id=iid, count=cnt, durability=dur, max_durability=mdur, enchantment=ench, enchant_level=elvl)
     return slots
 
 

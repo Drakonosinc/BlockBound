@@ -38,8 +38,12 @@ class WorldSaveManager:
             for (bx, by, bz), timer in getattr(game, "growing_crops", {}).items()
         }
         tamed_wolves_count = sum(1 for m in getattr(game, "mob_manager", None).mobs if m.alive and m.species == "wolf" and m.tamed) if getattr(game, "mob_manager", None) else 0
+        beacons_payload = {
+            f"{bx},{by},{bz}": str(pwr)
+            for (bx, by, bz), pwr in getattr(game, "active_beacons", {}).items()
+        }
         payload = {
-            "version": 6,
+            "version": 7,
             "world_seed": int(game.world_seed),
             "world_type": game._current_biome_name(),
             "time_of_day": float(game.sky_dome.time_of_day),
@@ -68,6 +72,7 @@ class WorldSaveManager:
             "armor": game.inventory.armor_to_list(),
             "chests": chests_payload,
             "crops": crops_payload,
+            "beacons": beacons_payload,
             "overrides": overrides,
         }
         with open(target, "w", encoding="utf-8") as f:
@@ -182,6 +187,19 @@ class WorldSaveManager:
             for wi in range(min(wolves_n, 4)):
                 w = game.mob_manager.spawn_mob("wolf", (px + 1.5 + wi * 0.8, py, pz + 1.5), game.scene)
                 w.tame()
+
+        beacons_raw = data.get("beacons")
+        if hasattr(game, "active_beacons") and isinstance(beacons_raw, dict):
+            game.active_beacons.clear()
+            for key_str, pwr in beacons_raw.items():
+                try:
+                    parts = [int(v) for v in str(key_str).split(",")]
+                    if len(parts) == 3:
+                        game.active_beacons[(parts[0], parts[1], parts[2])] = str(pwr)
+                except Exception:
+                    continue
+            if hasattr(game, "_lights_dirty"):
+                game._lights_dirty = True
 
         if "time_of_day" in data:
             game.sky_dome.time_of_day = float(data["time_of_day"]) % 1.0

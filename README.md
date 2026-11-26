@@ -30,8 +30,12 @@
 - **Redstone Circuits & Automation**: Mine deep **Redstone Ore**, lay **Redstone Wire**, flip **Levers** to power **Redstone Lamps** (dynamic lights!), swing **Oak Doors** open remotely, and remotely detonate **TNT** circuits.
 - **Tameable 3D Wolf Companions**: Collect **Bones** from Skeletons and right-click wild **Wolves** to tame them with an iconic **Red Collar**—they follow you loyally across dimensions, heal on porkchops, and fight hostile mobs!
 - **Endgame 3D Boss Fight — The Obsidian Titan**: Craft & place a **Titan Summoning Altar** to awaken **The Obsidian Titan (`120 HP`)**, featuring blazing 3D Fireballs, a top-center Boss Health Bar HUD, and a radiant **Nether Star** trophy drop!
-- **Brewing Potions & 10 Advancements (`[L]`)**: Craft & drink **Healing**, **Swiftness**, and **Strength** Potions with live HUD countdown badges, and track 10 milestone **Advancements** with golden unlock banners.
-- **Resizable Window & Persistent World Saves (`v6`)**: Edge-to-edge maximizable window + `[F11]` fullscreen, and compact JSON Save/Load (`[F5]` / `[F9]`) persisting terrain edits, chests, armor, enchantments, XP/level, weather, crops, tamed wolves, active potions, advancements, and bed respawn coordinates.
+- **Brewing Potions & 14 Advancements (`[L]`)**: Craft & drink **Healing**, **Swiftness**, and **Strength** Potions with live HUD countdown badges, and track 14 milestone **Advancements** with golden unlock banners.
+- **Friendly Villagers & Emerald Economy**: Discover rare deep **Emerald Ore** or encounter wandering **Villagers** across the Overworld—right-click them to open the **Emerald Trading Post** (8 buy/sell offers granting `+3 XP` per trade).
+- **Endgame Sky Beacon & 3D Light Beam**: Craft a **Sky Beacon** using your **Nether Star** trophy to project a towering 22-block glowing cyan 3D Sky Beam + dynamic cyan illumination and choose between 4 permanent 24m **Area Buff Auras** (*Speed*, *Haste*, *Regeneration*, *Strength*).
+- **Blacksmith Anvil & Tier II Enchantments**: Right-click a **Blacksmith Anvil** to repair damaged gear to 100% (`1 XP Level`) or forge **Tier II Master Enchantments** (`3 XP Levels`: *Efficiency II*, *Sharpness II*, *Power II*, *Unbreaking II*, *Protection II*).
+- **3D Bobber Fishing, Climbable Ladders & Parry Shield (`[Q]`)**: Cast a **Fishing Rod** with a floating 3D bobber onto Water and reel in **Raw Salmon** (grillable in Furnace), Emeralds & Treasure; build vertical **Wooden Ladders** for smooth climbing; and hold **`[Q]`** with a **Battle Shield** to block **80% of incoming damage**!
+- **Resizable Window & Persistent World Saves (`v7`)**: Edge-to-edge maximizable window + `[F11]` fullscreen, and compact JSON Save/Load (`[F5]` / `[F9]`) persisting terrain edits, chests, armor, Tier I/II enchantments, XP/level, weather, crops, tamed wolves, active potions, Sky Beacons, advancements, and bed respawn coordinates.
 
 ---
 
@@ -39,15 +43,16 @@
 
 | Key / Input | Action |
 | :--- | :--- |
-| **`W` `A` `S` `D`** | Move in 3D |
+| **`W` `A` `S` `D`** | Move in 3D / Climb **Wooden Ladders** |
 | **`L-Shift`** | **Sprint** with FOV boost (Survival) / Descend (Fly mode) |
-| **`Space`** | Jump / Swim up (Survival) / Ascend (Fly mode) |
+| **`Space`** | Jump / Swim up / Climb Ladder (Survival) / Ascend (Fly mode) |
+| **`Q`** | **Hold Battle Shield Guard** (blocks **80% incoming damage**!) |
 | **`Mouse`** | Look around freely (First-Person) |
 | **`Left Click`** | Progressive block mining (hold) / Melee attack mobs |
-| **`Right Click`** | Place block / Shoot Bow / Eat Food / Quick-equip Armor / Till Farmland / Plant Seeds / Scoop or Pour Bucket / Ignite TNT / Open Table, Furnace, Chest, Enchanting Table, Door, or Bed |
+| **`Right Click`** | Place block / Shoot Bow / Cast & Reel **Fishing Rod** / Trade with **Villagers** / Tame **Wolves** / Eat / Drink Potion / Quick-equip Armor / Open Table, Furnace, Chest, Enchanting Table, **Anvil**, **Sky Beacon**, Door, Lever, or Bed |
 | **`1` - `9` / Mouse Wheel** | Switch active Hotbar slot |
 | **`E`** | Open/Close **Inventory, Armor & Crafting Bench** |
-| **`L`** | Open/Close **Advancements & Milestones (`0/10`)** |
+| **`L`** | Open/Close **Advancements & Milestones (`0/14`)** |
 | **`G`** | Cycle **Dynamic Weather** (Clear / Rain & Snow / Thunderstorm) |
 | **`M`** | Toggle **Live 2D Minimap** |
 | **`T`** | Cycle Sky Time (Dawn / Day / Sunset / Night) |

@@ -25,6 +25,7 @@ from pygame.locals import (
     K_l,
     K_m,
     K_p,
+    K_q,
     K_r,
     K_t,
     KEYDOWN,
@@ -51,6 +52,7 @@ from AI import AIHandler
 from Interface import Interface
 from World import (
     ARMOR_SLOTS,
+    BEACON_POWERS,
     CHEST_SLOTS,
     CRAFTING_RECIPES,
     ENCHANTMENT_DEFS,
@@ -59,6 +61,7 @@ from World import (
     MC_TEXTURES,
     SMELTING_RECIPES,
     TOTAL_SLOTS,
+    VILLAGER_TRADES,
     Arrow3D,
     BiomeWorldBuilder,
     ChestStorage,
@@ -94,6 +97,10 @@ ACHIEVEMENTS: list[tuple[str, str, str]] = [
     ("redstone", "Redstone Engineer", "Activate a Redstone circuit"),
     ("into_nether", "We Need to Go Deeper", "Travel through a Nether Portal"),
     ("titan_slayer", "Titan Slayer", "Defeat The Obsidian Titan Boss"),
+    ("master_trader", "Emerald Baron", "Complete a trade with a Villager"),
+    ("beacon_builder", "Bring Home the Beacon", "Place & activate a Sky Beacon"),
+    ("master_smith", "Master Blacksmith", "Repair or upgrade gear at an Anvil"),
+    ("angler", "Gone Fishing", "Catch fish or treasure with a Rod"),
 ]
 
 
@@ -190,15 +197,25 @@ class BlockBoundGame(Interface):
         self._enchant_target: tuple[str, int] = ("inv", 8)
         self._enchant_btn_rects: list[tuple[int, pygame.Rect]] = []
 
-        # Phase 7: Nether Dimension Travel, Potions, Advancements, Wolves & Boss!
+        # Phase 7 & 8: Nether Portals, Potions, Advancements, Beacons, Anvil, Villager Trading, Fishing & Shield!
         self.active_potions: dict[str, float] = {}
         self.unlocked_achievements: set[str] = set()
         self._ach_banner: tuple[str, str, float] | None = None
         self._portal_warp_timer: float = 0.0
         self._portal_cooldown: float = 0.0
         self._dim_cache: dict[str, dict] = {}
+        self.active_beacons: dict[tuple[int, int, int], str] = {}
+        self._beacon_beams: dict[tuple[int, int, int], object] = {}
+        self._active_beacon_pos: tuple[int, int, int] | None = None
+        self._beacon_btn_rects: list[tuple[str, pygame.Rect]] = []
+        self._beacon_regen_acc: float = 0.0
+        self._trade_btn_rects: list[tuple[int, pygame.Rect]] = []
+        self._anvil_target: tuple[str, int] = ("inv", 8)
+        self._anvil_action_rects: list[tuple[str, pygame.Rect]] = []
+        self._fishing_bobber: dict | None = None
+        self.shield_blocking: bool = False
 
-        self.active_modal: str | None = None  # None | "inventory" | "furnace" | "chest" | "enchant" | "advancements"
+        self.active_modal: str | None = None  # None | "inventory" | "furnace" | "chest" | "enchant" | "advancements" | "trade" | "anvil" | "beacon"
         self.inventory_open: bool = False
         self._active_chest_pos: tuple[int, int, int] | None = None
         self._inv_picked_slot: int | None = None
@@ -419,6 +436,16 @@ class BlockBoundGame(Interface):
             if self.scene is not None and tnt_rec.get("mesh") is not None:
                 self.scene.remove_mesh(tnt_rec["mesh"])
         self.lit_tnts.clear()
+        for b_segs in self._beacon_beams.values():
+            if self.scene is not None:
+                for bm in b_segs:
+                    self.scene.remove_mesh(bm)
+        self._beacon_beams.clear()
+        if self._fishing_bobber is not None and self.scene is not None:
+            self.scene.remove_mesh(self._fishing_bobber["mesh"])
+        self._fishing_bobber = None
+        self.shield_blocking = False
+        self._active_beacon_pos = None
         self._lightning_flash = 0.0
         self._portal_warp_timer = 0.0
         self._portal_cooldown = 0.0
@@ -428,6 +455,7 @@ class BlockBoundGame(Interface):
         if regenerate or self.world is None:
             self.chests.clear()
             self.growing_crops.clear()
+            self.active_beacons.clear()
             self.respawn_pos = None
             self.player_xp = 0.0
             self.player_level = 0
@@ -520,8 +548,13 @@ class BlockBoundGame(Interface):
             self.show_toast("No saved world found!", color=(248, 113, 113))
         return ok
 
-    def open_modal(self, modal_type: str, chest_pos: tuple[int, int, int] | None = None) -> None:
-        """Open an interactive overlay modal: `'inventory'`, `'furnace'`, or `'chest'`."""
+    def open_modal(
+        self,
+        modal_type: str,
+        chest_pos: tuple[int, int, int] | None = None,
+        beacon_pos: tuple[int, int, int] | None = None,
+    ) -> None:
+        """Open an interactive overlay modal (`inventory`/`furnace`/`chest`/`enchant`/`advancements`/`trade`/`anvil`/`beacon`)."""
         self.active_modal = modal_type
         self.inventory_open = True
         self._inv_picked_slot = None
@@ -536,24 +569,32 @@ class BlockBoundGame(Interface):
                 self.chests[chest_pos] = ChestStorage()
         else:
             self._active_chest_pos = None
-        if modal_type == "enchant":
-            # Default selection to currently held hotbar item if enchantable, else first tool/armor found!
+        if modal_type == "beacon" and beacon_pos is not None:
+            self._active_beacon_pos = beacon_pos
+            self.active_beacons.setdefault(beacon_pos, "speed")
+        else:
+            self._active_beacon_pos = None
+        if modal_type in ("enchant", "anvil"):
             sel_idx = self.selected_slot % HOTBAR_SLOTS
             cur_st = self.inventory.get_slot(sel_idx)
             if cur_st is not None and cur_st.is_tool:
-                self._enchant_target = ("inv", sel_idx)
+                chosen = ("inv", sel_idx)
             else:
-                found = None
+                chosen = None
                 for i, st in enumerate(self.inventory.slots):
                     if st is not None and st.is_tool:
-                        found = ("inv", i)
+                        chosen = ("inv", i)
                         break
-                if found is None:
+                if chosen is None:
                     for ai, st in enumerate(self.inventory.armor):
                         if st is not None:
-                            found = ("armor", ai)
+                            chosen = ("armor", ai)
                             break
-                self._enchant_target = found if found is not None else ("inv", sel_idx)
+                chosen = chosen if chosen is not None else ("inv", sel_idx)
+            if modal_type == "enchant":
+                self._enchant_target = chosen
+            else:
+                self._anvil_target = chosen
         if self.main == -1 and self.mode_game.get("Player"):
             self.controller.set_mouse_capture(False)
         if modal_type == "chest":
@@ -562,6 +603,12 @@ class BlockBoundGame(Interface):
             self.play_sfx(self.sound_smelt)
         elif modal_type == "enchant":
             self.play_sfx(self.sound_enchant)
+        elif modal_type == "trade":
+            self.play_sfx(self.sound_villager)
+        elif modal_type == "anvil":
+            self.play_sfx(self.sound_anvil)
+        elif modal_type == "beacon":
+            self.play_sfx(self.sound_beacon)
         else:
             self.play_sfx(self.sound_click)
 
@@ -569,6 +616,8 @@ class BlockBoundGame(Interface):
         self.active_modal = None
         self.inventory_open = False
         self._active_chest_pos = None
+        self._active_beacon_pos = None
+        self.shield_blocking = False
         self._inv_picked_slot = None
         self._inv_picked_source = "inv"
         self._mining_held = False
@@ -675,11 +724,16 @@ class BlockBoundGame(Interface):
         return True
 
     def try_tame_or_feed_wolf(self) -> bool:
-        """Right-click a nearby Wolf with a Bone to tame it (or Porkchop to heal a tamed Wolf!)."""
+        """Right-click a Villager to open Trading Post, OR a Wolf with Bone/Pork to tame or heal!"""
         if not self.mob_manager.enabled:
             return False
-        mob, _ = self.mob_manager.raycast_mob(self.camera.position, self.camera.forward, max_dist=4.0)
-        if mob is None or mob.species != "wolf":
+        mob, _ = self.mob_manager.raycast_mob(self.camera.position, self.camera.forward, max_dist=4.2)
+        if mob is None:
+            return False
+        if mob.species == "villager" and not self.inventory_open:
+            self.open_modal("trade")
+            return True
+        if mob.species != "wolf":
             return False
         slot_idx = self.selected_slot % HOTBAR_SLOTS
         st = self.inventory.get_slot(slot_idx)
@@ -817,12 +871,13 @@ class BlockBoundGame(Interface):
         is_in_nether = bool(self._biome_preset.get("nether", False))
         target_idx = 0 if is_in_nether else 2  # 0=Infinite Overworld, 2=Volcanic Nether
 
-        # Snapshot current dimension edits, chests, crops, and return pose
+        # Snapshot current dimension edits, chests, crops, beacons, and return pose
         px, py, pz = self.body.position
         self._dim_cache[cur_biome] = {
             "overrides": self.world.export_overrides(MC_TEXTURES.material_to_id),
             "chests": {k: v.to_list() for k, v in self.chests.items()},
             "crops": dict(self.growing_crops),
+            "beacons": dict(self.active_beacons),
             "pos": (float(px), float(py), float(pz)),
         }
         tamed_wolves_n = sum(1 for m in self.mob_manager.mobs if m.alive and m.species == "wolf" and m.tamed)
@@ -864,6 +919,7 @@ class BlockBoundGame(Interface):
                 cs.from_list(sl)
                 self.chests[k] = cs
             self.growing_crops = dict(snap["crops"])
+            self.active_beacons = dict(snap.get("beacons", {}))
             rx, ry, rz = snap["pos"]
             self.body.position = (rx, ry + 0.4, rz + 2.2)
             self.camera.position = self.body.eye_position
@@ -912,6 +968,191 @@ class BlockBoundGame(Interface):
         self._emit_3d_fx((x, y + 1.0, z), (255, 224, 96), count=48, shockwave=True)
         self.show_toast("VICTORY! The Obsidian Titan is Defeated!", color=(250, 204, 21), duration=3.5)
 
+    def find_shield_slot(self) -> int | None:
+        """Return inventory slot index of a Battle Shield if carried, else None."""
+        for idx, st in enumerate(self.inventory.slots):
+            if st is not None and st.is_shield:
+                return idx
+        return None
+
+    def get_active_beacon_auras(self) -> set[str]:
+        """Return active Beacon aura powers (`speed`/`haste`/`regen`/`strength`) within 24 blocks."""
+        if not self.active_beacons:
+            return set()
+        px, py, pz = self.body.position
+        auras: set[str] = set()
+        for (bx, by, bz), pwr in self.active_beacons.items():
+            if (bx + 0.5 - px) ** 2 + (by + 0.5 - py) ** 2 + (bz + 0.5 - pz) ** 2 <= 24.0 * 24.0:
+                auras.add(pwr)
+        return auras
+
+    def set_beacon_power(self, pos: tuple[int, int, int], power_id: str) -> bool:
+        if power_id not in ("speed", "haste", "regen", "strength"):
+            return False
+        self.active_beacons[pos] = power_id
+        self.play_sfx(self.sound_beacon)
+        self.unlock_achievement("beacon_builder")
+        self.show_toast(f"Beacon Power Set: {power_id.upper()} Aura!", color=(118, 242, 255), duration=2.0)
+        return True
+
+    def execute_villager_trade(self, trade_idx: int) -> bool:
+        """Execute an Emerald trade from `VILLAGER_TRADES[trade_idx]` granting +3 XP & Master Trader achievement."""
+        if not (0 <= trade_idx < len(VILLAGER_TRADES)):
+            return False
+        trade = VILLAGER_TRADES[trade_idx]
+        if self.inventory.craft(trade):
+            self.play_sfx(self.sound_villager)
+            self.add_xp(3.0)
+            self.invalidate_hud_caches()
+            self.unlock_achievement("master_trader")
+            self.show_toast(
+                f"Traded {trade.output_count}x {MC_TEXTURES.get_display_name(trade.output_id)}! (+3 XP)",
+                color=(52, 211, 153),
+                duration=2.0,
+            )
+            return True
+        self.show_toast("Need more Emeralds or Goods to trade!", color=(248, 113, 113), duration=1.5)
+        return False
+
+    def anvil_repair_item(self, source: str, idx: int) -> bool:
+        """Repair any damaged gear piece to 100% durability at the Blacksmith Anvil (Cost: 1 XP Level)."""
+        st = self.inventory.get_armor_slot(idx) if source == "armor" else self.inventory.get_slot(idx)
+        if st is None or not st.is_tool or st.durability is None or st.max_durability is None:
+            return False
+        if st.durability >= st.max_durability:
+            self.show_toast("Item is already at 100% Durability!", color=(250, 204, 21), duration=1.5)
+            return False
+        if not self.fly_mode and self.player_level < 1:
+            self.show_toast("Need XP Level 1 to repair!", color=(248, 113, 113), duration=1.6)
+            return False
+        if not self.fly_mode:
+            self.player_level -= 1
+        st.durability = st.max_durability
+        self.play_sfx(self.sound_anvil)
+        self.invalidate_hud_caches()
+        self.unlock_achievement("master_smith")
+        self.show_toast(f"Repaired {st.name} to 100%!", color=(134, 239, 172), duration=2.0)
+        return True
+
+    def anvil_upgrade_item(self, source: str, idx: int) -> bool:
+        """Upgrade a Tier I enchanted item to Tier II at the Blacksmith Anvil (Cost: 3 XP Levels)."""
+        st = self.inventory.get_armor_slot(idx) if source == "armor" else self.inventory.get_slot(idx)
+        if st is None or not st.is_enchanted:
+            self.show_toast("Enchant item at Enchanting Table first!", color=(248, 113, 113), duration=1.7)
+            return False
+        if st.enchant_level >= 2:
+            self.show_toast("Already at Maximum Tier II!", color=(250, 204, 21), duration=1.5)
+            return False
+        if not self.fly_mode and self.player_level < 3:
+            self.show_toast("Need XP Level 3 to forge Tier II!", color=(248, 113, 113), duration=1.7)
+            return False
+        if not self.fly_mode:
+            self.player_level -= 3
+        st.enchant_level = 2
+        self.play_sfx(self.sound_anvil)
+        self.invalidate_hud_caches()
+        self.unlock_achievement("master_smith")
+        self.show_toast(f"Forged {st.name}!", color=(216, 152, 255), duration=2.2)
+        return True
+
+    def try_cast_or_reel_fishing_rod(self) -> bool:
+        """Cast a 3D Fishing Bobber onto Water OR reel in a live bite for Fish, Emeralds & Treasure!"""
+        slot_idx = self.selected_slot % HOTBAR_SLOTS
+        st = self.inventory.get_slot(slot_idx)
+        if st is None or not st.is_rod:
+            return False
+        self._hand_swing_timer = 0.20
+
+        # If bobber is already in water -> Reel in!
+        if self._fishing_bobber is not None:
+            bob = self._fishing_bobber
+            self._fishing_bobber = None
+            self.scene.remove_mesh(bob["mesh"])
+            bx, by, bz = bob["pos"]
+            if bob["biting"]:
+                roll = random.random()
+                if roll < 0.58:
+                    catch_id = "raw_fish"
+                elif roll < 0.74:
+                    catch_id = "emerald"
+                elif roll < 0.86:
+                    catch_id = "bone"
+                elif roll < 0.94:
+                    catch_id = "iron_ingot"
+                else:
+                    catch_id = "gold_ingot"
+                self.inventory.add_item(catch_id, 1)
+                if not self.fly_mode:
+                    self.inventory.damage_slot_tool(slot_idx, 1)
+                self.invalidate_hud_caches()
+                self.add_xp(4.0)
+                self.play_sfx(self.sound_fish_splash)
+                self._emit_3d_fx((bx, by + 0.3, bz), (56, 208, 246), count=20, shockwave=True)
+                self.unlock_achievement("angler")
+                self.show_toast(f"Caught {MC_TEXTURES.get_display_name(catch_id)}! (+4 XP)", color=(74, 222, 128), duration=2.2)
+                return True
+            self.play_sfx(self.sound_click)
+            self.show_toast("Reeled in early! Wait for the SPLASH!", color=(250, 204, 21), duration=1.5)
+            return True
+
+        # Cast onto Water surface within 12 blocks!
+        hit_liq = self.world.raycast(self.camera.position, self.camera.forward, max_distance=12.0, skip_non_solid=False)
+        if hit_liq is None or self.world.get_block(*hit_liq.block_pos) != MC_TEXTURES.WATER:
+            self.show_toast("Aim at Water to cast your Fishing Rod!", color=(96, 188, 255), duration=1.5)
+            return False
+        wx, wy, wz = hit_liq.block_pos
+        bob_mesh = Primitives.textured_box(
+            0.18,
+            0.22,
+            0.18,
+            top_texture=MC_TEXTURES.tex_bed_top,
+            side_texture=MC_TEXTURES.tex_bed_side,
+            bottom_texture=MC_TEXTURES.tex_wool,
+            position=(wx + 0.5, wy + 1.02, wz + 0.5),
+        )
+        self.scene.add_mesh(bob_mesh)
+        self._fishing_bobber = {
+            "pos": (wx + 0.5, wy + 1.02, wz + 0.5),
+            "mesh": bob_mesh,
+            "wait": random.uniform(2.2, 4.8),
+            "bite_timer": 0.0,
+            "biting": False,
+            "phase": 0.0,
+        }
+        self.play_sfx(self.sound_fish_splash)
+        self._emit_3d_fx((wx + 0.5, wy + 1.05, wz + 0.5), (158, 224, 255), count=12, shockwave=False)
+        self.show_toast("Fishing Line Cast! Wait for a SPLASH...", color=(96, 188, 255), duration=1.8)
+        return True
+
+    def _update_fishing(self, dt: float) -> None:
+        if self._fishing_bobber is None:
+            return
+        bob = self._fishing_bobber
+        bob["phase"] += dt * 4.5
+        bx, by, bz = bob["pos"]
+        # Cancel line if player walks far away (> 16m)
+        px, _, pz = self.body.position
+        if math.hypot(bx - px, bz - pz) > 16.5:
+            self.scene.remove_mesh(bob["mesh"])
+            self._fishing_bobber = None
+            return
+        if not bob["biting"]:
+            bob["wait"] -= dt
+            bob["mesh"].transform.position = (bx, by + math.sin(bob["phase"]) * 0.05, bz)
+            if bob["wait"] <= 0.0:
+                bob["biting"] = True
+                bob["bite_timer"] = 2.8
+                self.play_sfx(self.sound_fish_splash)
+                self._emit_3d_fx((bx, by + 0.1, bz), (56, 208, 246), count=18, shockwave=True)
+                self.show_toast("FISH BITE! Right-Click to Reel In!", color=(250, 204, 21), duration=2.4)
+        else:
+            bob["bite_timer"] -= dt
+            bob["mesh"].transform.position = (bx, by - 0.14 + math.sin(bob["phase"] * 3.5) * 0.06, bz)
+            if bob["bite_timer"] <= 0.0:
+                bob["biting"] = False
+                bob["wait"] = random.uniform(2.4, 4.6)
+                self.show_toast("The fish got away... keep waiting!", color=(248, 168, 113), duration=1.4)
+
     def shoot_bow(self) -> bool:
         """Fire a real 3D Arrow projectile along the camera aim vector when holding a Bow."""
         if self._bow_cooldown > 0.0:
@@ -935,9 +1176,14 @@ class BlockBoundGame(Interface):
         fwd = self.camera.forward
         ex, ey, ez = self.camera.position
         origin = (float(ex) + float(fwd[0]) * 0.65, float(ey) - 0.10 + float(fwd[1]) * 0.65, float(ez) + float(fwd[2]) * 0.65)
-        arrow_dmg = 12.0 if stack.enchantment == "power" else 8.0
+        if stack.enchantment == "power":
+            arrow_dmg = 15.5 if stack.enchant_level >= 2 else 12.0
+        else:
+            arrow_dmg = 8.0
         if self.active_potions.get("strength", 0.0) > 0.0:
             arrow_dmg += 5.0
+        if "strength" in self.get_active_beacon_auras():
+            arrow_dmg += 4.0
         arrow = Arrow3D(origin, (float(fwd[0]), float(fwd[1]) + 0.04, float(fwd[2])), self.scene, owner="player", speed=25.0, damage=arrow_dmg)
         self.arrows.append(arrow)
         self._bow_cooldown = 0.34
@@ -1116,8 +1362,10 @@ class BlockBoundGame(Interface):
                         continue
                     if self.world.remove_block(bx, by, bz):
                         carved += 1
-                        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE, MC_TEXTURES.ENCHANTING_TABLE):
+                        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE, MC_TEXTURES.ENCHANTING_TABLE, MC_TEXTURES.BEACON):
                             self._lights_dirty = True
+                        if mat == MC_TEXTURES.BEACON:
+                            self.active_beacons.pop((bx, by, bz), None)
                         self.growing_crops.pop((bx, by, bz), None)
                         ch_store = self.chests.pop((bx, by, bz), None)
                         if ch_store is not None:
@@ -1192,8 +1440,11 @@ class BlockBoundGame(Interface):
                 MC_TEXTURES.NETHER_PORTAL,
                 MC_TEXTURES.REDSTONE_LAMP_ON,
                 MC_TEXTURES.BOSS_ALTAR,
+                MC_TEXTURES.BEACON,
             ):
                 self._lights_dirty = True
+            if broken_mat == MC_TEXTURES.BEACON:
+                self.active_beacons.pop((bx, by, bz), None)
             if broken_mat in (MC_TEXTURES.LEVER, MC_TEXTURES.LEVER_ON, MC_TEXTURES.REDSTONE_WIRE, MC_TEXTURES.REDSTONE_WIRE_ON):
                 self.propagate_redstone(bx, by, bz)
             self.growing_crops.pop((bx, by, bz), None)
@@ -1243,6 +1494,9 @@ class BlockBoundGame(Interface):
                 elif broken_mat == MC_TEXTURES.REDSTONE_ORE:
                     self.add_xp(4.0)
                     self.unlock_achievement("miner")
+                elif broken_mat == MC_TEXTURES.EMERALD_ORE:
+                    self.add_xp(6.0)
+                    self.unlock_achievement("miner")
                 elif broken_mat == MC_TEXTURES.DIAMOND_ORE:
                     self.add_xp(7.0)
                     self.unlock_achievement("miner")
@@ -1283,6 +1537,12 @@ class BlockBoundGame(Interface):
                 return False
             if target_mat == MC_TEXTURES.ENCHANTING_TABLE:
                 self.open_modal("enchant")
+                return False
+            if target_mat == MC_TEXTURES.ANVIL:
+                self.open_modal("anvil")
+                return False
+            if target_mat == MC_TEXTURES.BEACON:
+                self.open_modal("beacon", beacon_pos=(bx, by, bz))
                 return False
             if target_mat == MC_TEXTURES.TNT:
                 self.ignite_tnt(bx, by, bz)
@@ -1352,6 +1612,9 @@ class BlockBoundGame(Interface):
                 return False
             if stack.is_potion:
                 self.try_drink_held_potion()
+                return False
+            if stack.is_rod:
+                self.try_cast_or_reel_fishing_rod()
                 return False
             # Redstone Dust places live conductive Redstone Wire!
             if stack.is_redstone:
@@ -1439,8 +1702,13 @@ class BlockBoundGame(Interface):
 
         self._hand_swing_timer = 0.20
         self.world.set_block(ax, ay, az, mat)
-        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE, MC_TEXTURES.ENCHANTING_TABLE, MC_TEXTURES.BOSS_ALTAR):
+        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE, MC_TEXTURES.ENCHANTING_TABLE, MC_TEXTURES.BOSS_ALTAR, MC_TEXTURES.BEACON):
             self._lights_dirty = True
+        if mat == MC_TEXTURES.BEACON:
+            self.active_beacons[(ax, ay, az)] = "speed"
+            self.play_sfx(self.sound_beacon)
+            self.unlock_achievement("beacon_builder")
+            self.show_toast("Sky Beacon Activated! Right-click to choose Aura", color=(118, 242, 255), duration=2.4)
         if mat in (MC_TEXTURES.LEVER, MC_TEXTURES.REDSTONE_LAMP, MC_TEXTURES.OAK_DOOR, MC_TEXTURES.TNT):
             self.propagate_redstone(ax, ay, az)
         if mat == MC_TEXTURES.CHEST and (ax, ay, az) not in self.chests:
@@ -1479,6 +1747,7 @@ class BlockBoundGame(Interface):
                 MC_TEXTURES.WHEAT_3,
                 MC_TEXTURES.REDSTONE_WIRE,
                 MC_TEXTURES.REDSTONE_WIRE_ON,
+                MC_TEXTURES.LADDER,
             ):
                 return hit_any
             held = self.inventory.get_slot(self.selected_slot % HOTBAR_SLOTS)
@@ -1511,11 +1780,13 @@ class BlockBoundGame(Interface):
             PORTAL = MC_TEXTURES.NETHER_PORTAL
             RLAMP = MC_TEXTURES.REDSTONE_LAMP_ON
             ALTAR = MC_TEXTURES.BOSS_ALTAR
+            BEACON = MC_TEXTURES.BEACON
 
             water_lvl = int(self._biome_preset.get("water_level", 6))
             on_surface = py >= water_lvl + 1.5
             found: list[tuple[float, int, int, int, str]] = []
             torch_positions: set[tuple[int, int, int]] = set()
+            beacon_positions: set[tuple[int, int, int]] = set()
             for dx in range(-2, 3):
                 for dz in range(-2, 3):
                     ch = self.world.chunks.get((pcx + dx, pcz + dz))
@@ -1537,6 +1808,9 @@ class BlockBoundGame(Interface):
                             kind = "rlamp"
                         elif mat is ALTAR:
                             kind = "altar"
+                        elif mat is BEACON:
+                            kind = "beacon"
+                            beacon_positions.add((bx, by, bz))
                         elif mat is LAVA and ((bx + bz) & 1) == 0:
                             # Skip deeply buried cave lava lights when exploring up on the surface!
                             if on_surface and by <= 2:
@@ -1566,6 +1840,28 @@ class BlockBoundGame(Interface):
                     )
                     self.scene.add_mesh(t_mesh)
                     self._torch_meshes[pos] = t_mesh
+
+            # Sync towering 22-block glowing cyan 3D Sky Beams (10 crisp 2.2m segments) above every placed Sky Beacon!
+            for pos in list(self._beacon_beams.keys()):
+                if pos not in beacon_positions:
+                    for bm in self._beacon_beams.pop(pos):
+                        self.scene.remove_mesh(bm)
+            for pos in beacon_positions:
+                if pos not in self._beacon_beams:
+                    bx, by, bz = pos
+                    segs = []
+                    for si in range(10):
+                        b_seg = Primitives.textured_box(
+                            0.34, 2.22, 0.34,
+                            side_texture=MC_TEXTURES.tex_beacon_beam,
+                            top_texture=MC_TEXTURES.tex_beacon_beam,
+                            bottom_texture=MC_TEXTURES.tex_beacon_beam,
+                            position=(bx + 0.5, by + 2.1 + si * 2.2, bz + 0.5),
+                        )
+                        b_seg.alpha = 205
+                        self.scene.add_mesh(b_seg)
+                        segs.append(b_seg)
+                    self._beacon_beams[pos] = segs
 
         dyn_lights: list[PointLight] = []
         # Handheld dynamic torch/glowstone light (OptiFine-style!)
@@ -1660,6 +1956,17 @@ class BlockBoundGame(Interface):
                         color=(255, 114, 48),
                     )
                 )
+            elif kind == "beacon":
+                pulse = 1.0 + 0.08 * math.sin(self._elapsed * 5.5)
+                dyn_lights.append(
+                    PointLight(
+                        position=(bx + 0.5, by + 1.1, bz + 0.5),
+                        intensity=1.45 * pulse,
+                        attenuation=0.05,
+                        radius=18.0,
+                        color=(118, 242, 255),
+                    )
+                )
             else:  # lava
                 pulse = 1.0 + 0.07 * math.sin(self._elapsed * 5.0 + bx + bz)
                 dyn_lights.append(
@@ -1701,9 +2008,11 @@ class BlockBoundGame(Interface):
         held_id = held.item_id if held is not None else None
         dmg = MC_TEXTURES.get_attack_damage(held_id)
         if held is not None and held.enchantment == "sharpness":
-            dmg += 3.5
+            dmg += 6.5 if held.enchant_level >= 2 else 3.5
         if self.active_potions.get("strength", 0.0) > 0.0:
             dmg += 5.0
+        if "strength" in self.get_active_beacon_auras():
+            dmg += 4.0
         defeated = mob.take_damage(dmg, knock_dx=float(fwd[0]), knock_dz=float(fwd[2]))
         self.play_sfx(self.sound_slash if (held is not None and held.is_tool) else self.sound_break)
         if not self.fly_mode:
@@ -1734,6 +2043,19 @@ class BlockBoundGame(Interface):
             return
         dmg = float(amount)
         if not bypass_armor:
+            # Battle Shield ([Q] Guard): blocks 80% of incoming melee, arrow, fireball & explosion damage!
+            if self.shield_blocking:
+                sh_slot = self.find_shield_slot()
+                if sh_slot is not None:
+                    dmg = max(0.5, dmg * 0.20)
+                    sh_name = self.inventory.get_slot(sh_slot).name
+                    if self.inventory.damage_slot_tool(sh_slot, 1):
+                        self.play_sfx(self.sound_tool_break)
+                        self.show_toast(f"{sh_name} shattered!", color=(248, 113, 113), duration=2.0)
+                    else:
+                        self.play_sfx(self.sound_shield_block)
+                        self.show_toast("Shield Blocked -80% DMG!", color=(148, 226, 255), duration=1.2)
+                    self.invalidate_hud_caches()
             armor_pts = self.inventory.total_armor_points()
             if armor_pts > 0:
                 # Up to 70% damage mitigation with full Diamond Armor (20 defense points)
@@ -1847,8 +2169,10 @@ class BlockBoundGame(Interface):
         held = self.inventory.get_slot(self.selected_slot % HOTBAR_SLOTS)
         speed_mult = MC_TEXTURES.get_mining_multiplier(held.item_id if held is not None else None, mat)
         if held is not None and held.enchantment == "efficiency":
+            speed_mult *= 1.85 if held.enchant_level >= 2 else 1.45
+        if "haste" in self.get_active_beacon_auras():
             speed_mult *= 1.45
-        hardness = max(0.08, MC_TEXTURES.get_hardness(mat) / max(0.5, speed_mult))
+        hardness = max(0.06, MC_TEXTURES.get_hardness(mat) / max(0.5, speed_mult))
         self._mining_progress += dt / hardness
         if self._hand_swing_timer <= 0.02:
             self._hand_swing_timer = 0.20
@@ -2053,6 +2377,13 @@ class BlockBoundGame(Interface):
         )
 
         in_liquid = self._is_point_in_liquid(self.body.aabb.x, self.body.aabb.min_y + 0.35, self.body.aabb.z)
+        on_ladder = (
+            self.world is not None
+            and (
+                self.world.get_block(int(math.floor(self.body.aabb.x)), int(math.floor(self.body.aabb.min_y + 0.2)), int(math.floor(self.body.aabb.z))) == MC_TEXTURES.LADDER
+                or self.world.get_block(int(math.floor(self.body.aabb.x)), int(math.floor(self.body.aabb.min_y + 1.0)), int(math.floor(self.body.aabb.z))) == MC_TEXTURES.LADDER
+            )
+        )
 
         if fly_mode:
             self.body.aabb.x += move_x * dt
@@ -2060,6 +2391,16 @@ class BlockBoundGame(Interface):
             self.body.aabb.z += move_z * dt
             self.body.vy = 0.0
             self.body.on_ground = False
+        elif on_ladder:
+            # Smooth Minecraft-style Ladder climbing: ascend while moving/jumping, hold steady when still!
+            orig_grav = self.body.gravity
+            self.body.gravity = 0.0
+            if swim_up or math.hypot(move_x, move_z) > 0.25:
+                self.body.vy = 4.2 if self.camera.pitch > -0.45 else -3.2
+            else:
+                self.body.vy = 0.0
+            self.body.step(self.world, dt, move_x=move_x * 0.65, move_z=move_z * 0.65)
+            self.body.gravity = orig_grav
         elif in_liquid:
             orig_grav = self.body.gravity
             self.body.gravity = -4.2
@@ -2105,8 +2446,17 @@ class BlockBoundGame(Interface):
         self._update_arrows(dt)
         self._update_lit_tnts(dt)
         self._update_crops(dt)
+        self._update_fishing(dt)
         self._check_crystal_pickups()
         self._refresh_dynamic_lights(dt)
+
+        # Beacon Regeneration Aura healing (+1.0 HP every 2.5s within 24m of a Regen Beacon!)
+        if self.mode_game.get("Player") and not fly_mode and "regen" in self.get_active_beacon_auras():
+            if self.player_hp < self.player_max_hp:
+                self._beacon_regen_acc += dt
+                if self._beacon_regen_acc >= 2.5:
+                    self._beacon_regen_acc = 0.0
+                    self.player_hp = min(self.player_max_hp, self.player_hp + 1.0)
 
         # Survival vitals: underwater oxygen, lava burn, hunger/regen, and 3D Mobs!
         if self.mode_game.get("Player"):
@@ -2207,7 +2557,47 @@ class BlockBoundGame(Interface):
                 self.change_mains({"main": 1})
 
     def _handle_inventory_click(self, pos: tuple[int, int]) -> None:
-        # 0. Enchanting Table modal clicks (select gear piece OR apply enchantment spending XP Levels!)
+        # 0a. Sky Beacon Aura Power Picker clicks
+        if self.active_modal == "beacon":
+            for pwr_id, rect in self._beacon_btn_rects:
+                if rect.collidepoint(pos) and self._active_beacon_pos is not None:
+                    self.set_beacon_power(self._active_beacon_pos, pwr_id)
+                    return
+            return
+
+        # 0b. Villager Emerald Trading Post clicks
+        if self.active_modal == "trade":
+            for t_idx, rect in self._trade_btn_rects:
+                if rect.collidepoint(pos):
+                    self.execute_villager_trade(t_idx)
+                    return
+            # Fall through to allow rearranging inventory slots inside Trade modal!
+
+        # 0c. Blacksmith Anvil clicks (Repair 1 LVL / Forge Tier II 3 LVL / select gear)
+        if self.active_modal == "anvil":
+            for act_id, rect in self._anvil_action_rects:
+                if rect.collidepoint(pos):
+                    src, s_idx = self._anvil_target
+                    if act_id == "repair":
+                        self.anvil_repair_item(src, s_idx)
+                    elif act_id == "upgrade":
+                        self.anvil_upgrade_item(src, s_idx)
+                    return
+            for a_idx, rect in self._armor_slot_rects:
+                if rect.collidepoint(pos) and self.inventory.get_armor_slot(a_idx) is not None:
+                    self._anvil_target = ("armor", a_idx)
+                    self.play_sfx(self.sound_click)
+                    return
+            for slot_idx, rect in self._inv_slot_rects:
+                if rect.collidepoint(pos):
+                    st = self.inventory.get_slot(slot_idx)
+                    if st is not None and st.is_tool:
+                        self._anvil_target = ("inv", slot_idx)
+                        self.play_sfx(self.sound_click)
+                    return
+            return
+
+        # 0d. Enchanting Table modal clicks (select gear piece OR apply enchantment spending XP Levels!)
         if self.active_modal == "enchant":
             for e_idx, rect in self._enchant_btn_rects:
                 if rect.collidepoint(pos):
@@ -2422,6 +2812,8 @@ class BlockBoundGame(Interface):
                             if st is not None and self.current_hit is None:
                                 if st.is_bow:
                                     self.shoot_bow()
+                                elif st.is_rod:
+                                    self.try_cast_or_reel_fishing_rod()
                                 elif st.is_potion:
                                     self.try_drink_held_potion()
                                 elif st.is_armor:
@@ -2494,6 +2886,14 @@ class BlockBoundGame(Interface):
         bx = int(self.WIDTH - held_surf.get_width() + 18 + bob_x + swing_x)
         by = int(self.HEIGHT - held_surf.get_height() + 22 + bob_y + swing_y)
         self.screen.blit(held_surf, (bx, by))
+
+        # Off-hand Battle Shield raised on bottom-left when guarding with [Q]!
+        if self.shield_blocking and self.find_shield_slot() is not None:
+            sh_surf = MC_TEXTURES.render_item_icon("shield", size=176)
+            sh_surf = pygame.transform.rotate(sh_surf, -6.0)
+            sx_l = int(28 - bob_x * 0.45)
+            sy_l = int(self.HEIGHT - sh_surf.get_height() - 56 + bob_y * 0.45)
+            self.screen.blit(sh_surf, (sx_l, sy_l))
 
     def _draw_underwater_tint(self) -> None:
         eye = self.camera.position
@@ -2808,17 +3208,17 @@ class BlockBoundGame(Interface):
         if hover_label:
             self.screen.blit(self.font_small.render(f"Item: {hover_label}", True, self.GOLDEN), (grid_x, fy + 22))
 
-        # Right pane: All 7 Smelting Recipes
+        # Right pane: All 8 Smelting Recipes
         smelt_x = grid_x + 9 * (slot_sz + gap) + 20
         smelt_w = max(250, mx + modal_w - smelt_x - 16)
-        smelt_y = my + 70
+        smelt_y = my + 66
         self.screen.blit(self.font_small.render("SMELTING RECIPES (Click to Smelt)", True, (255, 168, 62)), (smelt_x, smelt_y))
 
         self._furnace_recipe_rects = []
-        row_h = 48
-        ry = smelt_y + 24
+        row_h = 43
+        ry = smelt_y + 22
         for r_idx, recipe in enumerate(SMELTING_RECIPES):
-            rect = pygame.Rect(smelt_x, ry, smelt_w, row_h - 5)
+            rect = pygame.Rect(smelt_x, ry, smelt_w, row_h - 4)
             self._furnace_recipe_rects.append((r_idx, rect))
             can = self.inventory.can_craft(recipe)
             hov = rect.collidepoint(mouse_pos)
@@ -2827,18 +3227,18 @@ class BlockBoundGame(Interface):
             pygame.draw.rect(self.screen, bg, rect, border_radius=6)
             pygame.draw.rect(self.screen, bd, rect, 2 if (can and hov) else 1, border_radius=6)
 
-            ic = MC_TEXTURES.render_item_icon(recipe.output_id, size=30)
-            self.screen.blit(ic, (rect.x + 7, rect.y + 6))
+            ic = MC_TEXTURES.render_item_icon(recipe.output_id, size=27)
+            self.screen.blit(ic, (rect.x + 6, rect.y + 6))
 
             out_title = f"{recipe.output_count}x {MC_TEXTURES.get_display_name(recipe.output_id)}"
             title_c = (255, 242, 215) if can else (150, 142, 144)
             ing_c = (255, 202, 118) if can else (182, 114, 114)
             t1 = self.font_small.render(out_title, True, title_c)
-            t1 = pygame.transform.smoothscale(t1, (min(smelt_w - 50, int(t1.get_width() * 0.92)), 15))
+            t1 = pygame.transform.smoothscale(t1, (min(smelt_w - 46, int(t1.get_width() * 0.88)), 14))
             t2 = self.font_small.render(recipe.ingredients_text(), True, ing_c)
-            t2 = pygame.transform.smoothscale(t2, (max(24, min(smelt_w - 50, int(t2.get_width() * 0.80))), 13))
-            self.screen.blit(t1, (rect.x + 44, rect.y + 5))
-            self.screen.blit(t2, (rect.x + 44, rect.y + 23))
+            t2 = pygame.transform.smoothscale(t2, (max(24, min(smelt_w - 46, int(t2.get_width() * 0.78))), 12))
+            self.screen.blit(t1, (rect.x + 40, rect.y + 4))
+            self.screen.blit(t2, (rect.x + 40, rect.y + 21))
             ry += row_h
 
     def _draw_chest_modal(self) -> None:
@@ -3053,10 +3453,10 @@ class BlockBoundGame(Interface):
             ry += row_h
 
     def _draw_advancements_modal(self) -> None:
-        """Render the [L] Advancements / Milestones showcase showing all 10 BlockBound goals."""
+        """Render the [L] Advancements / Milestones showcase showing all 14 BlockBound goals."""
         self.filt(self.WIDTH, self.HEIGHT, 168, (8, 12, 22))
-        modal_w = min(self.WIDTH - 48, 820)
-        modal_h = min(self.HEIGHT - 48, 446)
+        modal_w = min(self.WIDTH - 48, 840)
+        modal_h = min(self.HEIGHT - 32, 474)
         mx = (self.WIDTH - modal_w) // 2
         my = (self.HEIGHT - modal_h) // 2
 
@@ -3067,22 +3467,22 @@ class BlockBoundGame(Interface):
 
         done_n = len(self.unlocked_achievements)
         tot_n = len(ACHIEVEMENTS)
-        star_ic = MC_TEXTURES.render_item_icon("nether_star", size=34)
-        self.screen.blit(star_ic, (mx + 18, my + 12))
+        star_ic = MC_TEXTURES.render_item_icon("nether_star", size=32)
+        self.screen.blit(star_ic, (mx + 18, my + 10))
         self.screen.blit(
             self.font_ui.render(f"BLOCKBOUND ADVANCEMENTS  ({done_n}/{tot_n})", True, self.GOLDEN),
-            (mx + 60, my + 12),
+            (mx + 58, my + 10),
         )
         self.screen.blit(
-            self.font_small.render("[L]/[ESC] Close  |  Complete 10 Survival, Redstone, Nether & Boss Milestones!", True, (192, 210, 232)),
-            (mx + 60, my + 40),
+            self.font_small.render("[L]/[ESC] Close  |  14 Survival, Redstone, Nether, Boss & Village Milestones!", True, (192, 210, 232)),
+            (mx + 58, my + 38),
         )
 
-        col_w = (modal_w - 56) // 2
-        card_h = 62
-        gap_x = 16
-        gap_y = 10
-        start_y = my + 74
+        col_w = (modal_w - 54) // 2
+        card_h = 48
+        gap_x = 14
+        gap_y = 6
+        start_y = my + 66
         for idx, (aid, title, desc) in enumerate(ACHIEVEMENTS):
             col = idx % 2
             row = idx // 2
@@ -3092,21 +3492,351 @@ class BlockBoundGame(Interface):
             rect = pygame.Rect(cx, cy, col_w, card_h)
             bg = (24, 54, 42) if unlocked else (28, 32, 44)
             bd = (250, 204, 56) if unlocked else (68, 76, 94)
-            pygame.draw.rect(self.screen, bg, rect, border_radius=7)
-            pygame.draw.rect(self.screen, bd, rect, 2 if unlocked else 1, border_radius=7)
+            pygame.draw.rect(self.screen, bg, rect, border_radius=6)
+            pygame.draw.rect(self.screen, bd, rect, 2 if unlocked else 1, border_radius=6)
 
             badge_col = (74, 222, 128) if unlocked else (96, 106, 124)
-            pygame.draw.circle(self.screen, badge_col, (cx + 22, cy + card_h // 2), 11)
+            pygame.draw.circle(self.screen, badge_col, (cx + 19, cy + card_h // 2), 9)
             mark = "OK" if unlocked else "?"
             ms = self.font_small.render(mark, True, (14, 18, 24) if unlocked else (210, 218, 232))
-            ms = pygame.transform.smoothscale(ms, (min(18, int(ms.get_width() * 0.78)), 12))
-            self.screen.blit(ms, (cx + 22 - ms.get_width() // 2, cy + card_h // 2 - ms.get_height() // 2))
+            ms = pygame.transform.smoothscale(ms, (min(15, int(ms.get_width() * 0.72)), 11))
+            self.screen.blit(ms, (cx + 19 - ms.get_width() // 2, cy + card_h // 2 - ms.get_height() // 2))
 
             t_s = self.font_small.render(title, True, self.GOLDEN if unlocked else (164, 174, 192))
+            t_s = pygame.transform.smoothscale(t_s, (min(col_w - 46, int(t_s.get_width() * 0.90)), 14))
             d_s = self.font_small.render(desc, True, (222, 242, 230) if unlocked else (124, 134, 152))
-            d_s = pygame.transform.smoothscale(d_s, (min(col_w - 54, int(d_s.get_width() * 0.84)), 13))
-            self.screen.blit(t_s, (cx + 44, cy + 11))
-            self.screen.blit(d_s, (cx + 44, cy + 34))
+            d_s = pygame.transform.smoothscale(d_s, (min(col_w - 46, int(d_s.get_width() * 0.78)), 12))
+            self.screen.blit(t_s, (cx + 38, cy + 7))
+            self.screen.blit(d_s, (cx + 38, cy + 26))
+
+    def _draw_trade_modal(self) -> None:
+        """Render the interactive Villager Emerald Trading Post modal (8 buy/sell offers!)."""
+        self.filt(self.WIDTH, self.HEIGHT, 165, (8, 18, 14))
+        modal_w = min(self.WIDTH - 48, 860)
+        modal_h = min(self.HEIGHT - 44, 456)
+        mx = (self.WIDTH - modal_w) // 2
+        my = (self.HEIGHT - modal_h) // 2
+
+        panel = pygame.Surface((modal_w, modal_h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (16, 26, 24, 244), (0, 0, modal_w, modal_h), border_radius=10)
+        pygame.draw.rect(panel, (52, 211, 153, 248), (0, 0, modal_w, modal_h), 2, border_radius=10)
+        self.screen.blit(panel, (mx, my))
+
+        em_ic = MC_TEXTURES.render_item_icon("emerald", size=34)
+        self.screen.blit(em_ic, (mx + 18, my + 12))
+        em_cnt = self.inventory.count_item("emerald")
+        title_s = self.font_ui.render(f"VILLAGER TRADING POST  |  EMERALDS: {em_cnt}", True, (74, 236, 168))
+        self.screen.blit(title_s, (mx + 60, my + 12))
+        hint_s = self.font_small.render(
+            "[E]/[ESC] Close  |  Trade Harvest & Ores for Emeralds (+3 XP per trade)",
+            True,
+            (194, 232, 216),
+        )
+        hint_s = pygame.transform.smoothscale(hint_s, (min(modal_w - 76, int(hint_s.get_width() * 0.92)), 14))
+        self.screen.blit(hint_s, (mx + 60, my + 40))
+
+        mouse_pos = self.get_mouse_pos()
+        hover_label = ""
+        slot_sz = 44
+        gap = 5
+        grid_x = mx + 20
+        bp_y = my + 90
+        self.screen.blit(self.font_small.render("YOUR INVENTORY", True, (112, 236, 188)), (grid_x, bp_y - 22))
+
+        self._inv_slot_rects = []
+        self._chest_slot_rects = []
+        self._inv_recipe_rects = []
+        self._furnace_recipe_rects = []
+        self._craft_page_rects = []
+        self._trade_btn_rects = []
+
+        for row in range(2):
+            for col in range(9):
+                s_idx = HOTBAR_SLOTS + row * 9 + col
+                rect = pygame.Rect(grid_x + col * (slot_sz + gap), bp_y + row * (slot_sz + gap), slot_sz, slot_sz)
+                self._inv_slot_rects.append((s_idx, rect))
+                lbl = self._draw_slot_cell(
+                    self.inventory.get_slot(s_idx),
+                    rect,
+                    is_picked=(self._inv_picked_source == "inv" and self._inv_picked_slot == s_idx),
+                    is_hover=rect.collidepoint(mouse_pos),
+                    accent_border=(52, 211, 153),
+                )
+                if lbl:
+                    hover_label = lbl
+
+        hb_y = bp_y + 2 * (slot_sz + gap) + 30
+        self.screen.blit(self.font_small.render("HOTBAR", True, self.GOLDEN), (grid_x, hb_y - 20))
+        for col in range(9):
+            rect = pygame.Rect(grid_x + col * (slot_sz + gap), hb_y, slot_sz, slot_sz)
+            self._inv_slot_rects.append((col, rect))
+            lbl = self._draw_slot_cell(
+                self.inventory.get_slot(col),
+                rect,
+                is_picked=(self._inv_picked_source == "inv" and self._inv_picked_slot == col),
+                is_hover=rect.collidepoint(mouse_pos),
+                accent_border=(52, 211, 153),
+            )
+            if lbl:
+                hover_label = lbl
+
+        fy = hb_y + slot_sz + 18
+        res_txt = (
+            f"Emeralds: {em_cnt}  |  Wheat: {self.inventory.count_item('wheat')}  |  "
+            f"Coal: {self.inventory.count_item('coal_ore')}  |  Iron: {self.inventory.count_item('iron_ingot')}"
+        )
+        self.screen.blit(self.font_small.render(res_txt, True, (164, 242, 206)), (grid_x, fy))
+        if hover_label:
+            self.screen.blit(self.font_small.render(f"Item: {hover_label}", True, self.GOLDEN), (grid_x, fy + 22))
+
+        # Right pane: All 8 Villager Emerald Trades
+        tr_x = grid_x + 9 * (slot_sz + gap) + 20
+        tr_w = max(250, mx + modal_w - tr_x - 16)
+        tr_y = my + 66
+        self.screen.blit(self.font_small.render("VILLAGER OFFERS (Click to Trade)", True, (74, 236, 168)), (tr_x, tr_y))
+
+        row_h = 43
+        ry = tr_y + 22
+        for t_idx, trade in enumerate(VILLAGER_TRADES):
+            rect = pygame.Rect(tr_x, ry, tr_w, row_h - 4)
+            self._trade_btn_rects.append((t_idx, rect))
+            can = self.inventory.can_craft(trade)
+            hov = rect.collidepoint(mouse_pos)
+            bg = (22, 82, 58) if (can and hov) else ((18, 56, 42) if can else (26, 30, 36))
+            bd = (52, 211, 153) if can else (66, 78, 84)
+            pygame.draw.rect(self.screen, bg, rect, border_radius=6)
+            pygame.draw.rect(self.screen, bd, rect, 2 if (can and hov) else 1, border_radius=6)
+
+            ic = MC_TEXTURES.render_item_icon(trade.output_id, size=27)
+            self.screen.blit(ic, (rect.x + 6, rect.y + 6))
+
+            out_title = f"{trade.output_count}x {MC_TEXTURES.get_display_name(trade.output_id)}"
+            t1 = self.font_small.render(out_title, True, (238, 255, 246) if can else (142, 152, 158))
+            t1 = pygame.transform.smoothscale(t1, (min(tr_w - 46, int(t1.get_width() * 0.88)), 14))
+            t2 = self.font_small.render(f"Cost: {trade.ingredients_text()}", True, (134, 239, 172) if can else (182, 118, 122))
+            t2 = pygame.transform.smoothscale(t2, (max(24, min(tr_w - 46, int(t2.get_width() * 0.78))), 12))
+            self.screen.blit(t1, (rect.x + 40, rect.y + 4))
+            self.screen.blit(t2, (rect.x + 40, rect.y + 21))
+            ry += row_h
+
+    def _draw_anvil_modal(self) -> None:
+        """Render the interactive Blacksmith Anvil modal (Repair damaged gear for 1 LVL or Forge Tier II for 3 LVL!)."""
+        self.filt(self.WIDTH, self.HEIGHT, 168, (10, 12, 18))
+        modal_w = min(self.WIDTH - 48, 860)
+        modal_h = min(self.HEIGHT - 44, 456)
+        mx = (self.WIDTH - modal_w) // 2
+        my = (self.HEIGHT - modal_h) // 2
+
+        panel = pygame.Surface((modal_w, modal_h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (22, 26, 34, 244), (0, 0, modal_w, modal_h), border_radius=10)
+        pygame.draw.rect(panel, (172, 192, 218, 248), (0, 0, modal_w, modal_h), 2, border_radius=10)
+        self.screen.blit(panel, (mx, my))
+
+        anv_ic = MC_TEXTURES.render_item_icon("anvil", size=34)
+        self.screen.blit(anv_ic, (mx + 18, my + 12))
+        title_s = self.font_ui.render(f"BLACKSMITH ANVIL  |  XP LEVEL: {self.player_level}", True, (218, 232, 248))
+        self.screen.blit(title_s, (mx + 60, my + 12))
+        hint_s = self.font_small.render(
+            "[E]/[ESC] Close  |  Select Gear to Repair (1 LVL) or Forge Tier II (3 LVL)",
+            True,
+            (188, 202, 222),
+        )
+        hint_s = pygame.transform.smoothscale(hint_s, (min(modal_w - 76, int(hint_s.get_width() * 0.92)), 14))
+        self.screen.blit(hint_s, (mx + 60, my + 40))
+
+        mouse_pos = self.get_mouse_pos()
+        slot_sz = 44
+        gap = 5
+        grid_x = mx + 20
+        bp_y = my + 90
+
+        self._inv_slot_rects = []
+        self._armor_slot_rects = []
+        self._chest_slot_rects = []
+        self._inv_recipe_rects = []
+        self._furnace_recipe_rects = []
+        self._craft_page_rects = []
+        self._anvil_action_rects = []
+
+        self.screen.blit(self.font_small.render("SELECT GEAR TO FORGE", True, (182, 204, 232)), (grid_x, bp_y - 22))
+        for row in range(2):
+            for col in range(9):
+                s_idx = HOTBAR_SLOTS + row * 9 + col
+                rect = pygame.Rect(grid_x + col * (slot_sz + gap), bp_y + row * (slot_sz + gap), slot_sz, slot_sz)
+                self._inv_slot_rects.append((s_idx, rect))
+                self._draw_slot_cell(
+                    self.inventory.get_slot(s_idx),
+                    rect,
+                    is_picked=(self._anvil_target == ("inv", s_idx)),
+                    is_hover=rect.collidepoint(mouse_pos),
+                    accent_border=(172, 196, 228),
+                )
+
+        hb_y = bp_y + 2 * (slot_sz + gap) + 30
+        self.screen.blit(self.font_small.render("HOTBAR", True, self.GOLDEN), (grid_x, hb_y - 20))
+        for col in range(9):
+            rect = pygame.Rect(grid_x + col * (slot_sz + gap), hb_y, slot_sz, slot_sz)
+            self._inv_slot_rects.append((col, rect))
+            self._draw_slot_cell(
+                self.inventory.get_slot(col),
+                rect,
+                is_picked=(self._anvil_target == ("inv", col)),
+                is_hover=rect.collidepoint(mouse_pos),
+                accent_border=(172, 196, 228),
+            )
+
+        ar_y = hb_y + slot_sz + 30
+        self.screen.blit(self.font_small.render("EQUIPPED ARMOR", True, (148, 226, 255)), (grid_x, ar_y - 20))
+        for a_idx, tag in enumerate(("HELM", "CHEST", "LEGS", "BOOTS")):
+            rect = pygame.Rect(grid_x + a_idx * (slot_sz + gap + 6), ar_y, slot_sz, slot_sz)
+            self._armor_slot_rects.append((a_idx, rect))
+            st_a = self.inventory.get_armor_slot(a_idx)
+            self._draw_slot_cell(
+                st_a,
+                rect,
+                is_picked=(self._anvil_target == ("armor", a_idx)),
+                is_hover=rect.collidepoint(mouse_pos),
+                accent_border=(172, 196, 228),
+            )
+            if st_a is None:
+                tg = self.font_small.render(tag, True, (102, 114, 134))
+                tg = pygame.transform.smoothscale(tg, (min(slot_sz - 6, int(tg.get_width() * 0.72)), 11))
+                self.screen.blit(tg, (rect.x + (slot_sz - tg.get_width()) // 2, rect.y + (slot_sz - tg.get_height()) // 2))
+
+        # Right pane: Selected item preview + Repair & Tier II Upgrade Forging Buttons
+        ax = grid_x + 9 * (slot_sz + gap) + 20
+        aw = max(250, mx + modal_w - ax - 16)
+        ay = my + 68
+        src, s_idx = self._anvil_target
+        sel_st = self.inventory.get_armor_slot(s_idx) if src == "armor" else self.inventory.get_slot(s_idx)
+
+        sel_box = pygame.Rect(ax, ay, aw, 68)
+        pygame.draw.rect(self.screen, (30, 36, 48), sel_box, border_radius=7)
+        pygame.draw.rect(self.screen, (152, 178, 212), sel_box, 1, border_radius=7)
+        if sel_st is not None and sel_st.is_tool:
+            ic = MC_TEXTURES.render_item_icon(sel_st.item_id, size=38)
+            self.screen.blit(ic, (sel_box.x + 10, sel_box.y + 14))
+            nm = self.font_small.render(sel_st.name, True, (242, 248, 255))
+            nm = pygame.transform.smoothscale(nm, (min(aw - 62, int(nm.get_width() * 0.88)), 15))
+            self.screen.blit(nm, (sel_box.x + 56, sel_box.y + 12))
+            dur_str = f"Durability: {sel_st.durability}/{sel_st.max_durability}" if sel_st.durability is not None else "Unbreakable"
+            ds = self.font_small.render(dur_str, True, (148, 226, 255))
+            ds = pygame.transform.smoothscale(ds, (min(aw - 62, int(ds.get_width() * 0.80)), 13))
+            self.screen.blit(ds, (sel_box.x + 56, sel_box.y + 36))
+        else:
+            self.screen.blit(self.font_small.render("Select any Tool, Weapon or Armor", True, (162, 174, 192)), (sel_box.x + 12, sel_box.y + 24))
+
+        # Action 1: Repair to 100% (Cost: 1 LVL)
+        can_repair = (
+            sel_st is not None
+            and sel_st.is_tool
+            and sel_st.durability is not None
+            and sel_st.max_durability is not None
+            and sel_st.durability < sel_st.max_durability
+            and (self.fly_mode or self.player_level >= 1)
+        )
+        rep_rect = pygame.Rect(ax, ay + 82, aw, 68)
+        self._anvil_action_rects.append(("repair", rep_rect))
+        hov_r = rep_rect.collidepoint(mouse_pos)
+        pygame.draw.rect(self.screen, (26, 74, 54) if (can_repair and hov_r) else ((20, 52, 40) if can_repair else (30, 32, 40)), rep_rect, border_radius=7)
+        pygame.draw.rect(self.screen, (74, 222, 128) if can_repair else (76, 84, 98), rep_rect, 2 if (can_repair and hov_r) else 1, border_radius=7)
+        rt1 = self.font_small.render("REPAIR TO 100%  (Cost: 1 LVL)", True, (236, 255, 242) if can_repair else (142, 148, 162))
+        rt1 = pygame.transform.smoothscale(rt1, (min(aw - 18, int(rt1.get_width() * 0.88)), 15))
+        rt2 = self.font_small.render("Restores full durability on damaged gear", True, (134, 239, 172) if can_repair else (142, 134, 148))
+        rt2 = pygame.transform.smoothscale(rt2, (min(aw - 18, int(rt2.get_width() * 0.78)), 13))
+        self.screen.blit(rt1, (rep_rect.x + 10, rep_rect.y + 12))
+        self.screen.blit(rt2, (rep_rect.x + 10, rep_rect.y + 38))
+
+        # Action 2: Forge Tier II Enchantment (Cost: 3 LVL)
+        can_upg = (
+            sel_st is not None
+            and sel_st.is_enchanted
+            and sel_st.enchant_level < 2
+            and (self.fly_mode or self.player_level >= 3)
+        )
+        upg_rect = pygame.Rect(ax, ay + 162, aw, 74)
+        self._anvil_action_rects.append(("upgrade", upg_rect))
+        hov_u = upg_rect.collidepoint(mouse_pos)
+        pygame.draw.rect(self.screen, (74, 36, 122) if (can_upg and hov_u) else ((52, 24, 88) if can_upg else (30, 26, 40)), upg_rect, border_radius=7)
+        pygame.draw.rect(self.screen, (206, 134, 255) if can_upg else (78, 70, 98), upg_rect, 2 if (can_upg and hov_u) else 1, border_radius=7)
+        ut1 = self.font_small.render("FORGE TIER II  (Cost: 3 LVL)", True, (246, 226, 255) if can_upg else (148, 140, 166))
+        ut1 = pygame.transform.smoothscale(ut1, (min(aw - 18, int(ut1.get_width() * 0.88)), 15))
+        ut2 = self.font_small.render("Upgrades any Tier I Enchant to Tier II!", True, (216, 152, 255) if can_upg else (148, 134, 158))
+        ut2 = pygame.transform.smoothscale(ut2, (min(aw - 18, int(ut2.get_width() * 0.78)), 13))
+        self.screen.blit(ut1, (upg_rect.x + 10, upg_rect.y + 12))
+        self.screen.blit(ut2, (upg_rect.x + 10, upg_rect.y + 40))
+
+        # Compact Tier II Blacksmith Reference Card
+        info_rect = pygame.Rect(ax, ay + 248, aw, 114)
+        pygame.draw.rect(self.screen, (24, 28, 38), info_rect, border_radius=7)
+        pygame.draw.rect(self.screen, (82, 96, 118), info_rect, 1, border_radius=7)
+        ref_lines = (
+            ("TIER II MASTER BONUSES", self.GOLDEN),
+            ("Efficiency II: 1.85x Mining Speed", (188, 212, 236)),
+            ("Sharpness II: +6.5 Melee  |  Power II: 15.5 Bow", (188, 212, 236)),
+            ("Unbreaking II: 75% Save  |  Protection II: +4 Def", (188, 212, 236)),
+        )
+        iy = info_rect.y + 10
+        for txt_r, col_r in ref_lines:
+            rs = self.font_small.render(txt_r, True, col_r)
+            rs = pygame.transform.smoothscale(rs, (min(aw - 16, int(rs.get_width() * 0.76)), 13))
+            self.screen.blit(rs, (info_rect.x + 10, iy))
+            iy += 24
+
+    def _draw_beacon_modal(self) -> None:
+        """Render the glowing Sky Beacon Aura Power Picker modal (4 selectable 24m area buffs!)."""
+        self.filt(self.WIDTH, self.HEIGHT, 165, (6, 18, 26))
+        modal_w = 520
+        modal_h = 376
+        mx = (self.WIDTH - modal_w) // 2
+        my = (self.HEIGHT - modal_h) // 2
+
+        panel = pygame.Surface((modal_w, modal_h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (12, 24, 36, 244), (0, 0, modal_w, modal_h), border_radius=10)
+        pygame.draw.rect(panel, (98, 236, 255, 248), (0, 0, modal_w, modal_h), 2, border_radius=10)
+        self.screen.blit(panel, (mx, my))
+
+        b_ic = MC_TEXTURES.render_item_icon("beacon", size=34)
+        self.screen.blit(b_ic, (mx + 18, my + 12))
+        self.screen.blit(self.font_ui.render("SKY BEACON AURA", True, (118, 244, 255)), (mx + 60, my + 12))
+        b_hint = self.font_small.render(
+            "[E]/[ESC] Close  |  Choose an active 24m Buff Aura!",
+            True,
+            (192, 232, 244),
+        )
+        b_hint = pygame.transform.smoothscale(b_hint, (min(modal_w - 76, int(b_hint.get_width() * 0.92)), 14))
+        self.screen.blit(b_hint, (mx + 60, my + 40))
+
+        mouse_pos = self.get_mouse_pos()
+        self._beacon_btn_rects = []
+        cur_pwr = self.active_beacons.get(self._active_beacon_pos, "speed") if self._active_beacon_pos is not None else "speed"
+        ry = my + 78
+        row_h = 68
+        for pwr_id, pwr_name, pwr_desc, pwr_col in BEACON_POWERS:
+            rect = pygame.Rect(mx + 22, ry, modal_w - 44, row_h - 8)
+            self._beacon_btn_rects.append((pwr_id, rect))
+            is_act = pwr_id == cur_pwr
+            hov = rect.collidepoint(mouse_pos)
+            bg = (22, 68, 84) if is_act else ((24, 48, 66) if hov else (18, 30, 44))
+            bd = pwr_col if (is_act or hov) else (68, 96, 118)
+            pygame.draw.rect(self.screen, bg, rect, border_radius=7)
+            pygame.draw.rect(self.screen, bd, rect, 2 if (is_act or hov) else 1, border_radius=7)
+
+            pygame.draw.circle(self.screen, pwr_col, (rect.x + 24, rect.y + rect.height // 2), 11)
+            t1 = self.font_small.render(pwr_name, True, (242, 252, 255) if is_act else pwr_col)
+            t2 = self.font_small.render(pwr_desc, True, (206, 232, 242))
+            t2 = pygame.transform.smoothscale(t2, (min(rect.width - 135, int(t2.get_width() * 0.82)), 13))
+            self.screen.blit(t1, (rect.x + 46, rect.y + 9))
+            self.screen.blit(t2, (rect.x + 46, rect.y + 33))
+
+            if is_act:
+                pill = pygame.Rect(rect.right - 84, rect.y + 18, 72, 24)
+                pygame.draw.rect(self.screen, (20, 92, 68), pill, border_radius=5)
+                pygame.draw.rect(self.screen, (74, 222, 128), pill, 1, border_radius=5)
+                act_s = self.font_small.render("ACTIVE", True, (134, 255, 172))
+                act_s = pygame.transform.smoothscale(act_s, (min(60, int(act_s.get_width() * 0.80)), 13))
+                self.screen.blit(act_s, (pill.x + (pill.width - act_s.get_width()) // 2, pill.y + 5))
+            ry += row_h
 
     def _draw_boss_bar_and_buffs(self) -> None:
         """Render the Obsidian Titan Boss Health Bar, Active Potion Buff timers, Portal Warp tint & Advancement Banner."""
@@ -3120,8 +3850,8 @@ class BlockBoundGame(Interface):
             ws.fill((148, 38, 224, p_alpha))
             self.screen.blit(ws, (0, 0))
 
-        # 2. Active Potion Buff Pills neatly stacked below the top-left Telemetry HUD
-        if self.active_potions and not self.inventory_open:
+        # 2. Active Potion Buff, Sky Beacon Aura & Shield Guard Pills neatly stacked below the top-left Telemetry HUD
+        if not self.inventory_open:
             py_b = 96
             for eff, rem in sorted(self.active_potions.items()):
                 if rem <= 0.0:
@@ -3140,6 +3870,35 @@ class BlockBoundGame(Interface):
                 pill.blit(ts, (9, 3))
                 self.screen.blit(pill, (10, py_b))
                 py_b += 26
+            for aura in sorted(self.get_active_beacon_auras()):
+                col_map = {
+                    "speed": (56, 208, 246),
+                    "haste": (250, 204, 56),
+                    "regen": (248, 113, 133),
+                    "strength": (255, 146, 56),
+                }
+                col = col_map.get(aura, (118, 244, 255))
+                txt = f"BEACON: {aura.upper()}"
+                ts = self.font_small.render(txt, True, col)
+                ts = pygame.transform.smoothscale(ts, (min(150, int(ts.get_width() * 0.84)), 13))
+                bw = ts.get_width() + 16
+                pill = pygame.Surface((bw, 20), pygame.SRCALPHA)
+                pygame.draw.rect(pill, (12, 24, 36, 205), (0, 0, bw, 20), border_radius=5)
+                pygame.draw.rect(pill, (*col, 240), (0, 0, bw, 20), 1, border_radius=5)
+                pill.blit(ts, (8, 3))
+                self.screen.blit(pill, (10, py_b))
+                py_b += 24
+            if self.shield_blocking and self.find_shield_slot() is not None:
+                col = (148, 226, 255)
+                ts = self.font_small.render("SHIELD GUARD (-80%)", True, col)
+                ts = pygame.transform.smoothscale(ts, (min(156, int(ts.get_width() * 0.82)), 13))
+                bw = ts.get_width() + 16
+                pill = pygame.Surface((bw, 20), pygame.SRCALPHA)
+                pygame.draw.rect(pill, (16, 24, 38, 210), (0, 0, bw, 20), border_radius=5)
+                pygame.draw.rect(pill, (*col, 245), (0, 0, bw, 20), 1, border_radius=5)
+                pill.blit(ts, (8, 3))
+                self.screen.blit(pill, (10, py_b))
+                py_b += 24
 
         # 3. Epic Top-Center Boss Health Bar whenever The Obsidian Titan is alive!
         active_boss = next((m for m in self.mob_manager.mobs if m.alive and m.is_boss), None)
@@ -3180,7 +3939,7 @@ class BlockBoundGame(Interface):
     def _get_cached_hotbar(self) -> tuple[pygame.Surface, tuple[int, int]]:
         slot_size = 48 if self.WIDTH >= 860 else 42
         sel = self.selected_slot % HOTBAR_SLOTS
-        sig = tuple((st.item_id, st.count, st.durability, st.enchantment) if st is not None else None for st in self.inventory.slots[:HOTBAR_SLOTS])
+        sig = tuple((st.item_id, st.count, st.durability, st.enchantment, st.enchant_level) if st is not None else None for st in self.inventory.slots[:HOTBAR_SLOTS])
         key = (sel, self.WIDTH, self.HEIGHT, self.fly_mode, sig)
         if self._hotbar_cache_key == key and self._hotbar_cache_surf is not None:
             return self._hotbar_cache_surf, self._hotbar_cache_pos
@@ -3193,10 +3952,14 @@ class BlockBoundGame(Interface):
 
         sel_stack = self.inventory.get_slot(sel)
         if sel_stack is None:
-            hint_txt = "Empty Hand  |  [E] Craft  [G] Weather  [M] Map  [F5] Save"
+            hint_txt = "Empty Hand  |  [E] Craft  [Q] Shield  [L] Goals  [F5] Save"
         elif sel_stack.is_bow:
             arrows_n = self.inventory.count_item("arrow")
             hint_txt = f"{sel_stack.name} (Arrows: {arrows_n})  |  [RMB] Shoot  [E] Craft"
+        elif sel_stack.is_rod:
+            hint_txt = f"{sel_stack.name}  |  [RMB] Aim at Water to Cast / Reel In!"
+        elif sel_stack.is_shield:
+            hint_txt = f"{sel_stack.name}  |  Hold [Q] Guard to Block 80% Damage!"
         elif sel_stack.is_armor:
             hint_txt = f"{sel_stack.name} (+{sel_stack.armor_defense} Def)  |  [RMB] Quick-Equip"
         elif sel_stack.is_hoe:
@@ -3643,7 +4406,7 @@ class BlockBoundGame(Interface):
             self._draw_survival_vitals(hotbar_pos, hotbar_surf.get_width())
             self.screen.blit(hotbar_surf, hotbar_pos)
 
-        # 5. Interactive Modal overlays (Inventory & Crafting / Furnace / Chest / Enchanting / Advancements)
+        # 5. Interactive Modal overlays (Inventory / Furnace / Chest / Enchanting / Advancements / Trade / Anvil / Beacon)
         if self.inventory_open:
             if self.active_modal == "furnace":
                 self._draw_furnace_modal()
@@ -3653,6 +4416,12 @@ class BlockBoundGame(Interface):
                 self._draw_enchant_modal()
             elif self.active_modal == "advancements":
                 self._draw_advancements_modal()
+            elif self.active_modal == "trade":
+                self._draw_trade_modal()
+            elif self.active_modal == "anvil":
+                self._draw_anvil_modal()
+            elif self.active_modal == "beacon":
+                self._draw_beacon_modal()
             else:
                 self._draw_inventory_modal()
 
@@ -3723,9 +4492,14 @@ class BlockBoundGame(Interface):
                             key_up=ck["key_jump"],
                         )
                         want_sprint = bool(keys[K_LSHIFT] and keys[ck["key_forward"]] and not self.fly_mode and self.player_hunger > 4.0)
-                        spd_mult = 1.42 if want_sprint else 1.0
+                        self.shield_blocking = bool(keys[K_q] and not self.fly_mode and self.find_shield_slot() is not None)
+                        spd_mult = 1.42 if (want_sprint and not self.shield_blocking) else 1.0
+                        if self.shield_blocking:
+                            spd_mult *= 0.65
                         if self.active_potions.get("speed", 0.0) > 0.0:
                             spd_mult *= 1.35
+                        if "speed" in self.get_active_beacon_auras():
+                            spd_mult *= 1.30
                         vx *= spd_mult
                         vz *= spd_mult
                         self.step_simulation(
@@ -3735,9 +4509,10 @@ class BlockBoundGame(Interface):
                             move_y=vy,
                             fly_mode=self.fly_mode,
                             swim_up=bool(keys[ck["key_jump"]]),
-                            sprinting=want_sprint,
+                            sprinting=want_sprint and not self.shield_blocking,
                         )
                     else:
+                        self.shield_blocking = False
                         # Keep sky, toast timer, and floating crystals gently alive while browsing inventory
                         self.step_simulation(self.dt, move_x=0.0, move_z=0.0, fly_mode=self.fly_mode)
                 elif self.mode_game.get("Training AI") or self.mode_game.get("AI"):
