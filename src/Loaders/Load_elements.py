@@ -259,6 +259,55 @@ def _synthesize_fx(kind: str, sample_rate: int = 22050):
             glug = np.sin(2.0 * np.pi * np.cumsum(np.linspace(180.0, 440.0, n, dtype=np.float32)) / sample_rate)
             env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.2
             wave = (splash * 0.50 + glug * 0.50) * env * 0.22
+        elif kind == "portal":
+            dur = 0.65
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            # Ethereal swirling Nether Portal warble
+            mod = 240.0 + 90.0 * np.sin(2.0 * np.pi * 6.5 * t)
+            ph = 2.0 * np.pi * np.cumsum(mod) / sample_rate
+            whoosh = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=12)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.8
+            wave = (np.sin(ph) * 0.55 + np.sin(ph * 1.5) * 0.25 + whoosh * 0.35) * env * 0.24
+        elif kind == "lever":
+            dur = 0.075
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            click = np.sign(np.sin(2.0 * np.pi * np.linspace(540.0, 260.0, n, dtype=np.float32) * t))
+            env = np.linspace(1.0, 0.0, n, dtype=np.float32) ** 2.4
+            wave = click * env * 0.20
+        elif kind == "wolf_bark":
+            dur = 0.14
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            bark = np.sin(2.0 * np.pi * np.cumsum(np.linspace(380.0, 240.0, n, dtype=np.float32)) / sample_rate)
+            raspy = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=7)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 1.1
+            wave = (bark * 0.70 + raspy * 0.30) * env * 0.22
+        elif kind == "potion":
+            dur = 0.28
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            bubble = np.sin(2.0 * np.pi * np.cumsum(420.0 + 360.0 * np.abs(np.sin(2.0 * np.pi * 12.0 * t))) / sample_rate)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.9
+            wave = bubble * env * 0.20
+        elif kind == "boss_roar":
+            dur = 0.85
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            growl = np.sign(np.sin(2.0 * np.pi * np.cumsum(np.linspace(118.0, 52.0, n, dtype=np.float32)) / sample_rate))
+            rumble = _lowpass_smooth(rng.uniform(-1.0, 1.0, size=n).astype(np.float32), taps=18)
+            env = (np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.7) * np.linspace(1.0, 0.25, n, dtype=np.float32)
+            wave = (growl * 0.45 + rumble * 0.55) * env * 0.30
+        elif kind == "achievement":
+            dur = 0.50
+            n = int(sample_rate * dur)
+            t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+            freqs = np.where(t < 0.12, 523.25, np.where(t < 0.24, 659.25, np.where(t < 0.36, 783.99, 1046.5))).astype(np.float32)
+            ph = 2.0 * np.pi * np.cumsum(freqs) / sample_rate
+            fanfare = 0.70 * np.sin(ph) + 0.30 * np.sin(ph * 2.0)
+            env = np.sin(np.pi * np.clip(t / dur, 0.0, 1.0)) ** 0.6
+            wave = fanfare * env * 0.24
         elif kind == "ambient":
             # Gentle, seamless 4-second peaceful breeze + warm subtle harmonic pad
             dur = 4.0
@@ -431,6 +480,12 @@ class LoadElements:
         self.sound_thunder = _synthesize_fx("thunder")
         self.sound_till = _synthesize_fx("till")
         self.sound_bucket = _synthesize_fx("bucket")
+        self.sound_portal = _synthesize_fx("portal")
+        self.sound_lever = _synthesize_fx("lever")
+        self.sound_wolf_bark = _synthesize_fx("wolf_bark")
+        self.sound_potion = _synthesize_fx("potion")
+        self.sound_boss_roar = _synthesize_fx("boss_roar")
+        self.sound_achievement = _synthesize_fx("achievement")
         self.sound_ambient = _synthesize_fx("ambient")
         self._ambient_channel = None
 

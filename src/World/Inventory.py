@@ -90,6 +90,21 @@ class ItemStack:
         return m is not None and m.get("kind") == "seed"
 
     @property
+    def is_potion(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("kind") == "potion"
+
+    @property
+    def is_redstone(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("kind") == "redstone"
+
+    @property
+    def is_tame_bone(self) -> bool:
+        m = self.meta
+        return m is not None and m.get("kind") == "tame"
+
+    @property
     def is_enchanted(self) -> bool:
         return bool(self.enchantment)
 
@@ -174,6 +189,13 @@ CRAFTING_RECIPES: list[CraftingRecipe] = [
     CraftingRecipe("Iron Bucket", "bucket", 1, (("iron_ingot", 3),)),
     CraftingRecipe("Fresh Bread", "bread", 1, (("wheat", 3),)),
     CraftingRecipe("Golden Apple", "golden_apple", 1, (("apple", 1), ("gold_ingot", 2))),
+    CraftingRecipe("Obsidian", "obsidian", 2, (("stone", 4), ("coal_ore", 2))),
+    CraftingRecipe("Redstone Lever", "lever", 2, (("cobblestone", 1), ("oak_planks", 1))),
+    CraftingRecipe("Redstone Lamp", "redstone_lamp", 2, (("glowstone", 1), ("redstone_dust", 2))),
+    CraftingRecipe("Titan Altar", "boss_altar", 1, (("obsidian", 4), ("diamond", 2), ("gold_ingot", 2))),
+    CraftingRecipe("Healing Potion", "healing_potion", 1, (("glass", 1), ("apple", 1), ("redstone_dust", 1))),
+    CraftingRecipe("Speed Potion", "speed_potion", 1, (("glass", 1), ("wheat", 1), ("redstone_dust", 1))),
+    CraftingRecipe("Strength Potion", "strength_potion", 1, (("glass", 1), ("gold_ingot", 1), ("redstone_dust", 1))),
     CraftingRecipe("Hunting Bow", "bow", 1, (("oak_planks", 3), ("oak_log", 1))),
     CraftingRecipe("Arrows", "arrow", 6, (("oak_planks", 2), ("cobblestone", 1))),
     CraftingRecipe("Wooden Pickaxe", "wood_pickaxe", 1, (("oak_planks", 3), ("oak_log", 1))),

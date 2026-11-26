@@ -786,6 +786,148 @@ def _make_wheat_stage(stage: int) -> Texture2D:
     return Texture2D(rgba)
 
 
+def _make_obsidian() -> Texture2D:
+    arr = _make_noise_rgb((22, 16, 36), spread=8, seed=251)
+    rng = np.random.default_rng(252)
+    for _ in range(28):
+        rx, ry = int(rng.integers(0, 15)), int(rng.integers(0, 15))
+        arr[ry:ry + 2, rx:rx + 2] = (54, 34, 88) if rng.random() < 0.65 else (94, 58, 148)
+    return Texture2D(arr)
+
+
+def _make_portal_frames() -> list[np.ndarray]:
+    """8 seamless swirling luminous purple Nether Portal vortex RGBA frames."""
+    frames: list[np.ndarray] = []
+    yy, xx = np.mgrid[0:16, 0:16].astype(np.float32)
+    dx = xx - 7.5
+    dy = yy - 7.5
+    dist = np.sqrt(dx * dx + dy * dy)
+    ang = np.arctan2(dy, dx)
+    for f in range(8):
+        phase = f * (2.0 * np.pi / 8.0)
+        swirl = 0.5 + 0.5 * np.sin(dist * 0.95 - ang * 2.0 - phase)
+        rgba = np.zeros((16, 16, 4), dtype=np.uint8)
+        rgba[:, :, 0] = np.clip(112 + swirl * 118, 0, 255).astype(np.uint8)
+        rgba[:, :, 1] = np.clip(24 + swirl * 78, 0, 255).astype(np.uint8)
+        rgba[:, :, 2] = np.clip(192 + swirl * 63, 0, 255).astype(np.uint8)
+        rgba[:, :, 3] = np.clip(168 + swirl * 72, 140, 240).astype(np.uint8)
+        frames.append(rgba)
+    return frames
+
+
+def _make_redstone_wire(powered: bool) -> Texture2D:
+    rgba = np.zeros((16, 16, 4), dtype=np.uint8)
+    c_main = (255, 42, 36, 255) if powered else (118, 22, 22, 255)
+    c_hi = (255, 168, 128, 255) if powered else (152, 34, 34, 255)
+    # Cross-shaped circuit dust trace
+    rgba[6:10, 1:15] = c_main
+    rgba[1:15, 6:10] = c_main
+    rgba[7:9, 2:14] = c_hi
+    rgba[2:14, 7:9] = c_hi
+    return Texture2D(rgba)
+
+
+def _make_lever(powered: bool) -> Texture2D:
+    arr = _make_noise_rgb((108, 108, 114), spread=12, seed=253)
+    arr[0:2, :] = (66, 66, 72)
+    arr[14:16, :] = (66, 66, 72)
+    arr[:, 0:2] = (66, 66, 72)
+    arr[:, 14:16] = (66, 66, 72)
+    # Base housing
+    arr[6:12, 4:12] = (62, 62, 68)
+    # Tilted wooden handle + glowing redstone power indicator when ON!
+    if powered:
+        for i in range(6):
+            arr[8 - i:10 - i, 8 + i // 2:10 + i // 2] = (152, 112, 62)
+        arr[2:5, 10:13] = (255, 52, 42)
+        arr[12:14, 6:10] = (255, 78, 52)
+    else:
+        for i in range(6):
+            arr[8 - i:10 - i, 6 - i // 2:8 - i // 2] = (146, 106, 56)
+        arr[2:5, 3:6] = (118, 82, 42)
+        arr[12:14, 6:10] = (86, 26, 26)
+    return Texture2D(arr)
+
+
+def _make_redstone_lamp(powered: bool) -> Texture2D:
+    if powered:
+        arr = _make_noise_rgb((248, 206, 102), spread=14, seed=254)
+        arr[4:12, 4:12] = (255, 242, 168)
+        frame = (132, 82, 34)
+    else:
+        arr = _make_noise_rgb((104, 68, 42), spread=10, seed=255)
+        frame = (58, 36, 22)
+    arr[0:2, :] = frame
+    arr[14:16, :] = frame
+    arr[:, 0:2] = frame
+    arr[:, 14:16] = frame
+    arr[7:9, :] = frame
+    arr[:, 7:9] = frame
+    return Texture2D(arr)
+
+
+def _make_boss_altar() -> Texture2D:
+    arr = _make_obsidian().rgb.copy()
+    arr[0:2, :] = (232, 174, 42)
+    arr[14:16, :] = (232, 174, 42)
+    arr[:, 0:2] = (232, 174, 42)
+    arr[:, 14:16] = (232, 174, 42)
+    # Glowing fiery skull/summoning sigil
+    arr[4:12, 4:12] = (188, 28, 34)
+    arr[5:8, 5:7] = (255, 224, 68)
+    arr[5:8, 9:11] = (255, 224, 68)
+    arr[9:11, 6:10] = (255, 138, 32)
+    return Texture2D(arr)
+
+
+def _make_wolf_fur() -> Texture2D:
+    return Texture2D(_make_noise_rgb((188, 186, 182), spread=12, seed=256))
+
+
+def _make_wolf_face() -> Texture2D:
+    arr = _make_wolf_fur().rgb.copy()
+    arr[0:3, 1:5] = (128, 126, 124)  # ears
+    arr[0:3, 11:15] = (128, 126, 124)
+    arr[5:7, 3:5] = (22, 22, 26)  # eyes
+    arr[5:7, 11:13] = (22, 22, 26)
+    arr[8:13, 5:11] = (214, 210, 204)  # snout
+    arr[9:11, 7:9] = (24, 20, 22)  # wet black nose
+    return Texture2D(arr)
+
+
+def _make_wolf_collar() -> Texture2D:
+    arr = _make_wolf_fur().rgb.copy()
+    arr[11:15, :] = (222, 34, 38)  # iconic red tamed wolf collar!
+    arr[12:14, 7:9] = (250, 206, 56)  # golden tag
+    return Texture2D(arr)
+
+
+def _make_boss_body() -> Texture2D:
+    arr = _make_obsidian().rgb.copy()
+    # Molten magma cracks glowing through obsidian armor
+    arr[3:5, 2:14] = (242, 112, 28)
+    arr[8:10, 4:12] = (255, 186, 42)
+    arr[12:14, 3:13] = (224, 64, 24)
+    arr[:, 7:9] = (196, 56, 26)
+    return Texture2D(arr)
+
+
+def _make_boss_face() -> Texture2D:
+    arr = _make_obsidian().rgb.copy()
+    # Molten golden crown band
+    arr[0:3, :] = (244, 194, 48)
+    arr[0, 3:5] = (255, 242, 152)
+    arr[0, 11:13] = (255, 242, 152)
+    # Blazing fiery eyes & jaw
+    arr[5:8, 2:6] = (255, 96, 22)
+    arr[6, 3:5] = (255, 244, 146)
+    arr[5:8, 10:14] = (255, 96, 22)
+    arr[6, 11:13] = (255, 244, 146)
+    arr[11:14, 4:12] = (232, 68, 24)
+    arr[12, 5:11] = (255, 194, 52)
+    return Texture2D(arr)
+
+
 def _make_furnace_top() -> Texture2D:
     arr = _make_noise_rgb((124, 124, 128), spread=12, seed=221)
     arr[0:2, :] = (76, 76, 80)
@@ -1226,11 +1368,88 @@ _BREAD_GRID = [
     "................",
 ]
 
+_DUST_GRID = [
+    "................",
+    "................",
+    "................",
+    "......OOO.......",
+    "....OOHHHOO.....",
+    "...OHMMMMMHO....",
+    "..OHMMHHHMMHO...",
+    "..OMMMMMMMMMO...",
+    ".OOMMMDDDMMMOO..",
+    ".OMDDDDDDDDDMO..",
+    "..ODDDDDDDDDO...",
+    "....OOOOOOO.....",
+    "................",
+    "................",
+    "................",
+    "................",
+]
+
+_BONE_GRID = [
+    "................",
+    "..........OOO...",
+    ".........OHHHO..",
+    ".........OHHMO..",
+    "........OHMOO...",
+    ".......OHMHO....",
+    "......OHMHO.....",
+    ".....OHMHO......",
+    "....OHMHO.......",
+    "...OOMHO........",
+    "..OHHHMO........",
+    "..OHMOO.........",
+    "...OO...........",
+    "................",
+    "................",
+    "................",
+]
+
+_STAR_GRID = [
+    "................",
+    ".......OO.......",
+    "......OHHO......",
+    "......OHHO......",
+    ".....OHMMHO.....",
+    ".OOOOHMHHMHOOOO.",
+    ".OHHMMMMMMMHHOO.",
+    "..OOMMHHHHMMOO..",
+    "...OHMHHHHMHO...",
+    "..OOMMHHHHMMOO..",
+    ".OHHMMMMMMMHHOO.",
+    ".OOOOHMHHMHOOOO.",
+    ".....OHMMHO.....",
+    "......OHHO......",
+    ".......OO.......",
+    "................",
+]
+
+_POTION_GRID = [
+    "................",
+    "......OOOO......",
+    ".....OCCCCO.....",
+    "......OOOO......",
+    ".....OGGGGO.....",
+    "......OGGO......",
+    "....OOGGGGOO....",
+    "...OGLLLLLLGO...",
+    "..OGLLHHHHLLGO..",
+    "..OGLLLLLLLLGO..",
+    "..OGLLLLLLDLGO..",
+    "..OGLLDDDDDLGO..",
+    "...OGDDDDDDGO...",
+    "....OOOOOOOO....",
+    "................",
+    "................",
+]
+
 
 def _build_item_sprites() -> dict[str, np.ndarray]:
     stick = {"O": (28, 20, 14), "S": (146, 106, 56)}
     iron_pal = {"O": (40, 44, 52), "H": (246, 250, 255), "M": (202, 208, 218), "D": (136, 142, 154)}
     diam_pal = {"O": (18, 66, 78), "H": (196, 254, 255), "M": (68, 224, 236), "D": (34, 152, 168)}
+    pot_glass = {"O": (34, 38, 48), "C": (156, 114, 66), "G": (214, 228, 242)}
     return {
         "wood_pickaxe": _draw_pixel_sprite(_PICKAXE_GRID, {**stick, "H": (192, 152, 92), "M": (154, 114, 62)}),
         "stone_pickaxe": _draw_pixel_sprite(_PICKAXE_GRID, {**stick, "H": (176, 178, 184), "M": (126, 128, 134)}),
@@ -1246,6 +1465,12 @@ def _build_item_sprites() -> dict[str, np.ndarray]:
         "wheat": _draw_pixel_sprite(_WHEAT_GRID, {"O": (76, 56, 18), "H": (252, 226, 108), "M": (218, 182, 54), "D": (162, 126, 32)}),
         "bread": _draw_pixel_sprite(_BREAD_GRID, {"O": (62, 34, 14), "H": (240, 192, 104), "M": (204, 144, 62), "D": (146, 92, 36)}),
         "golden_apple": _draw_pixel_sprite(_APPLE_GRID, {"O": (74, 50, 10), "S": (126, 86, 44), "G": (108, 204, 72), "R": (246, 202, 46), "H": (255, 248, 168), "D": (194, 142, 20)}),
+        "redstone_dust": _draw_pixel_sprite(_DUST_GRID, {"O": (62, 12, 14), "H": (255, 142, 128), "M": (236, 38, 34), "D": (152, 18, 20)}),
+        "bone": _draw_pixel_sprite(_BONE_GRID, {"O": (54, 52, 48), "H": (248, 246, 238), "M": (214, 210, 198)}),
+        "nether_star": _draw_pixel_sprite(_STAR_GRID, {"O": (74, 58, 118), "H": (255, 254, 224), "M": (182, 236, 255)}),
+        "healing_potion": _draw_pixel_sprite(_POTION_GRID, {**pot_glass, "L": (236, 42, 72), "H": (255, 166, 186), "D": (154, 18, 42)}),
+        "speed_potion": _draw_pixel_sprite(_POTION_GRID, {**pot_glass, "L": (56, 208, 246), "H": (188, 248, 255), "D": (24, 126, 174)}),
+        "strength_potion": _draw_pixel_sprite(_POTION_GRID, {**pot_glass, "L": (244, 126, 36), "H": (255, 218, 132), "D": (166, 62, 18)}),
         "iron_sword": _draw_pixel_sprite(_SWORD_GRID, {**stick, "H": (246, 250, 255), "M": (196, 202, 212), "G": (118, 122, 134)}),
         "diamond_sword": _draw_pixel_sprite(_SWORD_GRID, {**stick, "H": (182, 254, 255), "M": (62, 218, 228), "G": (42, 148, 162)}),
         "bow": _draw_pixel_sprite(_BOW_GRID, {"O": (42, 26, 14), "W": (166, 118, 64), "A": (222, 226, 234)}),
@@ -1282,6 +1507,12 @@ ITEM_DEFS: dict[str, dict] = {
     "wheat": {"name": "Golden Wheat", "kind": "material", "max_stack": 64},
     "bread": {"name": "Fresh Bread", "kind": "food", "hunger": 6.0, "heal": 3.0, "max_stack": 64},
     "golden_apple": {"name": "Golden Apple", "kind": "food", "hunger": 8.0, "heal": 10.0, "max_stack": 64},
+    "redstone_dust": {"name": "Redstone Dust", "kind": "redstone", "max_stack": 64},
+    "bone": {"name": "Wolf Bone", "kind": "tame", "max_stack": 64},
+    "nether_star": {"name": "Nether Star", "kind": "trophy", "max_stack": 16},
+    "healing_potion": {"name": "Potion of Healing", "kind": "potion", "effect": "heal", "power": 10.0, "duration": 0.0, "max_stack": 16},
+    "speed_potion": {"name": "Potion of Swiftness", "kind": "potion", "effect": "speed", "power": 1.35, "duration": 45.0, "max_stack": 16},
+    "strength_potion": {"name": "Potion of Strength", "kind": "potion", "effect": "strength", "power": 5.0, "duration": 45.0, "max_stack": 16},
     "iron_sword": {"name": "Iron Sword", "kind": "weapon", "tool_type": "sword", "speed": 1.2, "damage": 7.5, "durability": 250, "max_stack": 1},
     "diamond_sword": {"name": "Diamond Sword", "kind": "weapon", "tool_type": "sword", "speed": 1.3, "damage": 10.0, "durability": 800, "max_stack": 1},
     "bow": {"name": "Hunting Bow", "kind": "bow", "tool_type": "bow", "damage": 8.0, "durability": 160, "max_stack": 1},
@@ -1305,8 +1536,9 @@ ITEM_DEFS: dict[str, dict] = {
 
 _PICKAXE_TARGETS = {
     "stone", "cobblestone", "stone_bricks", "bricks", "coal_ore", "iron_ore",
-    "gold_ore", "diamond_ore", "iron_block", "gold_block", "diamond_block",
-    "sandstone", "netherrack", "furnace", "enchanting_table",
+    "gold_ore", "diamond_ore", "redstone_ore", "iron_block", "gold_block", "diamond_block",
+    "sandstone", "netherrack", "furnace", "enchanting_table", "obsidian", "boss_altar",
+    "redstone_lamp", "redstone_lamp_on",
 }
 _AXE_TARGETS = {"oak_log", "spruce_log", "oak_planks", "crafting_table", "bookshelf", "chest", "oak_door", "oak_door_open", "bed"}
 
@@ -1397,6 +1629,22 @@ class MinecraftTexturePack:
         self.tex_wheat_1 = _make_wheat_stage(1)
         self.tex_wheat_2 = _make_wheat_stage(2)
         self.tex_wheat_3 = _make_wheat_stage(3)
+        self.tex_obsidian = _make_obsidian()
+        self.portal_frames: list[np.ndarray] = _make_portal_frames()
+        self.tex_nether_portal = Texture2D(self.portal_frames[0])
+        self.tex_redstone_ore = _make_ore(self.tex_stone.rgb, (224, 32, 32), (255, 118, 96), seed=139)
+        self.tex_redstone_wire_off = _make_redstone_wire(False)
+        self.tex_redstone_wire_on = _make_redstone_wire(True)
+        self.tex_lever_off = _make_lever(False)
+        self.tex_lever_on = _make_lever(True)
+        self.tex_redstone_lamp_off = _make_redstone_lamp(False)
+        self.tex_redstone_lamp_on = _make_redstone_lamp(True)
+        self.tex_boss_altar = _make_boss_altar()
+        self.tex_wolf_fur = _make_wolf_fur()
+        self.tex_wolf_face = _make_wolf_face()
+        self.tex_wolf_collar = _make_wolf_collar()
+        self.tex_boss_body = _make_boss_body()
+        self.tex_boss_face = _make_boss_face()
 
         # Ready-to-use PyForge3D VoxelMaterials
         self.GRASS = VoxelMaterial(
@@ -1680,6 +1928,78 @@ class MinecraftTexturePack:
             alpha=235,
             name="Ripe Wheat",
         )
+        self.OBSIDIAN = VoxelMaterial(
+            top_texture=self.tex_obsidian,
+            side_texture=self.tex_obsidian,
+            bottom_texture=self.tex_obsidian,
+            name="Obsidian",
+        )
+        self.NETHER_PORTAL = VoxelMaterial(
+            top_texture=self.tex_nether_portal,
+            side_texture=self.tex_nether_portal,
+            bottom_texture=self.tex_nether_portal,
+            solid=False,
+            alpha=195,
+            emissive=0.75,
+            name="Nether Portal",
+        )
+        self.REDSTONE_ORE = VoxelMaterial(
+            top_texture=self.tex_redstone_ore,
+            side_texture=self.tex_redstone_ore,
+            bottom_texture=self.tex_redstone_ore,
+            emissive=0.14,
+            name="Redstone Ore",
+        )
+        self.REDSTONE_WIRE = VoxelMaterial(
+            top_texture=self.tex_redstone_wire_off,
+            side_texture=self.tex_redstone_wire_off,
+            bottom_texture=self.tex_redstone_wire_off,
+            solid=False,
+            alpha=230,
+            name="Redstone Wire",
+        )
+        self.REDSTONE_WIRE_ON = VoxelMaterial(
+            top_texture=self.tex_redstone_wire_on,
+            side_texture=self.tex_redstone_wire_on,
+            bottom_texture=self.tex_redstone_wire_on,
+            solid=False,
+            alpha=240,
+            emissive=0.55,
+            name="Redstone Wire (Live)",
+        )
+        self.LEVER = VoxelMaterial(
+            top_texture=self.tex_lever_off,
+            side_texture=self.tex_lever_off,
+            bottom_texture=self.tex_cobble,
+            name="Redstone Lever",
+        )
+        self.LEVER_ON = VoxelMaterial(
+            top_texture=self.tex_lever_on,
+            side_texture=self.tex_lever_on,
+            bottom_texture=self.tex_cobble,
+            emissive=0.35,
+            name="Redstone Lever (ON)",
+        )
+        self.REDSTONE_LAMP = VoxelMaterial(
+            top_texture=self.tex_redstone_lamp_off,
+            side_texture=self.tex_redstone_lamp_off,
+            bottom_texture=self.tex_redstone_lamp_off,
+            name="Redstone Lamp",
+        )
+        self.REDSTONE_LAMP_ON = VoxelMaterial(
+            top_texture=self.tex_redstone_lamp_on,
+            side_texture=self.tex_redstone_lamp_on,
+            bottom_texture=self.tex_redstone_lamp_on,
+            emissive=0.82,
+            name="Redstone Lamp (Lit)",
+        )
+        self.BOSS_ALTAR = VoxelMaterial(
+            top_texture=self.tex_boss_altar,
+            side_texture=self.tex_boss_altar,
+            bottom_texture=self.tex_obsidian,
+            emissive=0.42,
+            name="Titan Summoning Altar",
+        )
 
         # Canonical string ID registry for inventory, crafting, drops, and world save/load!
         self.MATERIALS_BY_ID: dict[str, VoxelMaterial] = {
@@ -1720,6 +2040,16 @@ class MinecraftTexturePack:
             "wheat_1": self.WHEAT_1,
             "wheat_2": self.WHEAT_2,
             "wheat_3": self.WHEAT_3,
+            "obsidian": self.OBSIDIAN,
+            "nether_portal": self.NETHER_PORTAL,
+            "redstone_ore": self.REDSTONE_ORE,
+            "redstone_wire": self.REDSTONE_WIRE,
+            "redstone_wire_on": self.REDSTONE_WIRE_ON,
+            "lever": self.LEVER,
+            "lever_on": self.LEVER_ON,
+            "redstone_lamp": self.REDSTONE_LAMP,
+            "redstone_lamp_on": self.REDSTONE_LAMP_ON,
+            "boss_altar": self.BOSS_ALTAR,
             "bricks": self.BRICKS,
             "stone_bricks": self.STONE_BRICKS,
             "bookshelf": self.BOOKSHELF,
@@ -1756,6 +2086,16 @@ class MinecraftTexturePack:
             "wheat_1": 0.14,
             "wheat_2": 0.14,
             "wheat_3": 0.16,
+            "obsidian": 2.20,
+            "nether_portal": 9999.0,
+            "redstone_ore": 1.25,
+            "redstone_wire": 0.12,
+            "redstone_wire_on": 0.12,
+            "lever": 0.35,
+            "lever_on": 0.35,
+            "redstone_lamp": 0.55,
+            "redstone_lamp_on": 0.55,
+            "boss_altar": 1.60,
             "oak_log": 0.72,
             "spruce_log": 0.72,
             "sandstone": 0.75,
@@ -1784,6 +2124,12 @@ class MinecraftTexturePack:
             "wheat_1": "wheat_seeds",
             "wheat_2": "wheat_seeds",
             "wheat_3": "wheat",
+            "redstone_ore": "redstone_dust",
+            "redstone_wire": "redstone_dust",
+            "redstone_wire_on": "redstone_dust",
+            "lever_on": "lever",
+            "redstone_lamp_on": "redstone_lamp",
+            "nether_portal": None,
             "bedrock": None,
             "water": None,
             "lava": None,
@@ -1915,6 +2261,7 @@ class MinecraftTexturePack:
         if atlas is not None and hasattr(atlas, "update_texture"):
             atlas.update_texture(self.tex_water, self.water_frames[frame])
             atlas.update_texture(self.tex_lava, self.lava_frames[frame])
+            atlas.update_texture(self.tex_nether_portal, self.portal_frames[frame])
         return True
 
     def render_isometric_icon(self, material: VoxelMaterial, size: int = 38) -> pygame.Surface:

@@ -26,7 +26,12 @@
 - **Functional Interactive Blocks**: **Crafting Table**, **Smelting Furnace** (dynamic light), **Storage Chest** (18 persistent slots), **Enchanting Table** (mystical light), **Oak Door** (open/close), **Red Bed** (sleep till Dawn + Respawn Point), and **TNT** (chain-reaction blast).
 - **Articulated 3D Mobs**: Peaceful **Sheep** and **Pigs** plus hostile **Zombies**, **Skeleton Archers** (shooting real 3D arrows), and **Creepers** (flashing fuse hiss + real 3D voxel-crater explosions!).
 - **Sprint, Live Minimap & Procedural Audio**: Sprint with dynamic FOV boost (`L-Shift`), toggleable top-right terrain minimap (`[M]`), and 100% NumPy-synthesized surface footsteps, combat/explosion/thunder/XP SFX, and peaceful ambient audio.
-- **Resizable Window & Persistent World Saves (`v5`)**: Edge-to-edge maximizable window + `[F11]` fullscreen, and compact JSON Save/Load (`[F5]` / `[F9]`) persisting terrain edits, chests, armor, enchantments, XP/level, weather, growing crops, tool durability, hunger, HP, and bed respawn coordinates.
+- **Obsidian Nether Portals & Live Dimension Travel**: Pour Water next to Lava (or craft Obsidian), ignite an Obsidian archway with **Flint & Steel** to open an animated swirling **Nether Portal**, and warp seamlessly between the **Infinite Overworld** and **Volcanic Nether** keeping your full inventory, armor, XP, buffs, and tamed wolves!
+- **Redstone Circuits & Automation**: Mine deep **Redstone Ore**, lay **Redstone Wire**, flip **Levers** to power **Redstone Lamps** (dynamic lights!), swing **Oak Doors** open remotely, and remotely detonate **TNT** circuits.
+- **Tameable 3D Wolf Companions**: Collect **Bones** from Skeletons and right-click wild **Wolves** to tame them with an iconic **Red Collar**—they follow you loyally across dimensions, heal on porkchops, and fight hostile mobs!
+- **Endgame 3D Boss Fight — The Obsidian Titan**: Craft & place a **Titan Summoning Altar** to awaken **The Obsidian Titan (`120 HP`)**, featuring blazing 3D Fireballs, a top-center Boss Health Bar HUD, and a radiant **Nether Star** trophy drop!
+- **Brewing Potions & 10 Advancements (`[L]`)**: Craft & drink **Healing**, **Swiftness**, and **Strength** Potions with live HUD countdown badges, and track 10 milestone **Advancements** with golden unlock banners.
+- **Resizable Window & Persistent World Saves (`v6`)**: Edge-to-edge maximizable window + `[F11]` fullscreen, and compact JSON Save/Load (`[F5]` / `[F9]`) persisting terrain edits, chests, armor, enchantments, XP/level, weather, crops, tamed wolves, active potions, advancements, and bed respawn coordinates.
 
 ---
 
@@ -42,6 +47,7 @@
 | **`Right Click`** | Place block / Shoot Bow / Eat Food / Quick-equip Armor / Till Farmland / Plant Seeds / Scoop or Pour Bucket / Ignite TNT / Open Table, Furnace, Chest, Enchanting Table, Door, or Bed |
 | **`1` - `9` / Mouse Wheel** | Switch active Hotbar slot |
 | **`E`** | Open/Close **Inventory, Armor & Crafting Bench** |
+| **`L`** | Open/Close **Advancements & Milestones (`0/10`)** |
 | **`G`** | Cycle **Dynamic Weather** (Clear / Rain & Snow / Thunderstorm) |
 | **`M`** | Toggle **Live 2D Minimap** |
 | **`T`** | Cycle Sky Time (Dawn / Day / Sunset / Night) |

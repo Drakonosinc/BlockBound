@@ -206,11 +206,13 @@ class InfiniteBiomeGenerator:
         ore_roll = float(hash_3d(wx, wy, wz, seed=self.seed + 909))
         if wy <= 3 and ore_roll < 0.035:
             return MC_TEXTURES.DIAMOND_ORE
-        if wy <= 5 and ore_roll < 0.085:
+        if wy <= 4 and ore_roll < 0.070:
+            return MC_TEXTURES.REDSTONE_ORE
+        if wy <= 5 and ore_roll < 0.105:
             return MC_TEXTURES.GOLD_ORE
-        if wy <= 8 and ore_roll < 0.145:
+        if wy <= 8 and ore_roll < 0.165:
             return MC_TEXTURES.IRON_ORE
-        if ore_roll < 0.215:
+        if ore_roll < 0.235:
             return MC_TEXTURES.COAL_ORE
         return MC_TEXTURES.STONE
 

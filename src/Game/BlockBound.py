@@ -22,6 +22,7 @@ from pygame.locals import (
     KMOD_ALT,
     K_e,
     K_g,
+    K_l,
     K_m,
     K_p,
     K_r,
@@ -81,6 +82,19 @@ _QUALITY_TO_SCALE_FALLBACK = {
 }
 
 _HOTBAR_KEYS = (K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8, K_9)
+
+ACHIEVEMENTS: list[tuple[str, str, str]] = [
+    ("first_wood", "Getting Wood", "Chop down an Oak or Spruce tree"),
+    ("miner", "Time to Mine!", "Mine underground Stone or Ore"),
+    ("monster_hunter", "Monster Hunter", "Defeat a hostile night Mob"),
+    ("suit_up", "Suit Up!", "Equip Iron or Diamond Armor"),
+    ("enchanter", "Arcane Enchanter", "Enchant gear at an Enchanting Table"),
+    ("farmer", "Master Farmer", "Till Farmland and plant Wheat"),
+    ("best_friend", "Best Friend", "Tame a Wolf Companion with a Bone"),
+    ("redstone", "Redstone Engineer", "Activate a Redstone circuit"),
+    ("into_nether", "We Need to Go Deeper", "Travel through a Nether Portal"),
+    ("titan_slayer", "Titan Slayer", "Defeat The Obsidian Titan Boss"),
+]
 
 
 class BlockBoundGame(Interface):
@@ -176,7 +190,15 @@ class BlockBoundGame(Interface):
         self._enchant_target: tuple[str, int] = ("inv", 8)
         self._enchant_btn_rects: list[tuple[int, pygame.Rect]] = []
 
-        self.active_modal: str | None = None  # None | "inventory" | "furnace" | "chest" | "enchant"
+        # Phase 7: Nether Dimension Travel, Potions, Advancements, Wolves & Boss!
+        self.active_potions: dict[str, float] = {}
+        self.unlocked_achievements: set[str] = set()
+        self._ach_banner: tuple[str, str, float] | None = None
+        self._portal_warp_timer: float = 0.0
+        self._portal_cooldown: float = 0.0
+        self._dim_cache: dict[str, dict] = {}
+
+        self.active_modal: str | None = None  # None | "inventory" | "furnace" | "chest" | "enchant" | "advancements"
         self.inventory_open: bool = False
         self._active_chest_pos: tuple[int, int, int] | None = None
         self._inv_picked_slot: int | None = None
@@ -398,6 +420,8 @@ class BlockBoundGame(Interface):
                 self.scene.remove_mesh(tnt_rec["mesh"])
         self.lit_tnts.clear()
         self._lightning_flash = 0.0
+        self._portal_warp_timer = 0.0
+        self._portal_cooldown = 0.0
         self.particles.clear()
         self.shockwaves.clear()
 
@@ -409,6 +433,10 @@ class BlockBoundGame(Interface):
             self.player_level = 0
             self.weather_mode = "clear"
             self._weather_timer = 110.0
+            self.active_potions.clear()
+            self.unlocked_achievements.clear()
+            self._ach_banner = None
+            self._dim_cache.clear()
             biome_name = self._current_biome_name()
             (
                 self.world,
@@ -597,9 +625,292 @@ class BlockBoundGame(Interface):
         if self.inventory.equip_armor_from_slot(slot_idx):
             self.play_sfx(self.sound_armor)
             self.invalidate_hud_caches()
+            self.unlock_achievement("suit_up")
             self.show_toast(f"Equipped {name}! (Def {self.inventory.total_armor_points()}/20)", color=(148, 226, 255), duration=1.8)
             return True
         return False
+
+    def unlock_achievement(self, ach_id: str) -> bool:
+        """Unlock a milestone Advancement once and display a celebratory golden banner."""
+        if ach_id in self.unlocked_achievements:
+            return False
+        for aid, title, desc in ACHIEVEMENTS:
+            if aid == ach_id:
+                self.unlocked_achievements.add(aid)
+                self._ach_banner = (title, desc, 3.6)
+                self.play_sfx(self.sound_achievement)
+                return True
+        return False
+
+    def try_drink_held_potion(self) -> bool:
+        """Consume 1 held Potion (Healing / Swiftness / Strength) with instant or timed HUD buff!"""
+        slot_idx = self.selected_slot % HOTBAR_SLOTS
+        stack = self.inventory.get_slot(slot_idx)
+        if stack is None or not stack.is_potion:
+            return False
+        meta = stack.meta or {}
+        eff = str(meta.get("effect", ""))
+        power = float(meta.get("power", 0.0))
+        dur = float(meta.get("duration", 0.0))
+        if eff == "heal":
+            self.player_hp = min(self.player_max_hp, self.player_hp + power)
+            msg = f"Drank {stack.name}! (+{int(power)} HP)"
+            col = (248, 113, 133)
+        elif eff == "speed":
+            self.active_potions["speed"] = max(self.active_potions.get("speed", 0.0), dur)
+            msg = f"Swiftness Active! (+35% Speed for {int(dur)}s)"
+            col = (56, 208, 246)
+        elif eff == "strength":
+            self.active_potions["strength"] = max(self.active_potions.get("strength", 0.0), dur)
+            msg = f"Strength Active! (+{int(power)} Damage for {int(dur)}s)"
+            col = (255, 168, 68)
+        else:
+            return False
+        if not self.fly_mode:
+            self.inventory.consume_slot(slot_idx, 1)
+            self.invalidate_hud_caches()
+        self._hand_swing_timer = 0.22
+        self.play_sfx(self.sound_potion)
+        self.show_toast(msg, color=col, duration=2.0)
+        return True
+
+    def try_tame_or_feed_wolf(self) -> bool:
+        """Right-click a nearby Wolf with a Bone to tame it (or Porkchop to heal a tamed Wolf!)."""
+        if not self.mob_manager.enabled:
+            return False
+        mob, _ = self.mob_manager.raycast_mob(self.camera.position, self.camera.forward, max_dist=4.0)
+        if mob is None or mob.species != "wolf":
+            return False
+        slot_idx = self.selected_slot % HOTBAR_SLOTS
+        st = self.inventory.get_slot(slot_idx)
+        if st is None:
+            return False
+        mx, my, mz = mob.body.aabb.x, mob.body.aabb.max_y + 0.2, mob.body.aabb.z
+        if st.is_tame_bone and not mob.tamed:
+            if mob.tame():
+                if not self.fly_mode:
+                    self.inventory.consume_slot(slot_idx, 1)
+                    self.invalidate_hud_caches()
+                self._hand_swing_timer = 0.20
+                self.play_sfx(self.sound_wolf_bark)
+                self._emit_3d_fx((mx, my, mz), (248, 92, 132), count=16, shockwave=True)
+                self.unlock_achievement("best_friend")
+                self.show_toast("Tamed Wolf Companion! It will protect you!", color=(250, 204, 21), duration=2.4)
+                return True
+        elif mob.tamed and st.item_id in ("raw_pork", "cooked_pork") and mob.hp < mob.max_hp:
+            mob.hp = min(mob.max_hp, mob.hp + 8.0)
+            if not self.fly_mode:
+                self.inventory.consume_slot(slot_idx, 1)
+                self.invalidate_hud_caches()
+            self.play_sfx(self.sound_wolf_bark)
+            self._emit_3d_fx((mx, my, mz), (248, 92, 132), count=10, shockwave=False)
+            self.show_toast(f"Healed Wolf ({int(mob.hp)}/{int(mob.max_hp)} HP)", color=(74, 222, 128), duration=1.6)
+            return True
+        return False
+
+    def propagate_redstone(self, origin_x: int, origin_y: int, origin_z: int) -> int:
+        """Evaluate connected Redstone Levers, Wires, Lamps, Doors, and remote TNT triggers via local BFS."""
+        from collections import deque
+
+        w = self.world
+        LEVER, LEVER_ON = MC_TEXTURES.LEVER, MC_TEXTURES.LEVER_ON
+        WIRE, WIRE_ON = MC_TEXTURES.REDSTONE_WIRE, MC_TEXTURES.REDSTONE_WIRE_ON
+        LAMP, LAMP_ON = MC_TEXTURES.REDSTONE_LAMP, MC_TEXTURES.REDSTONE_LAMP_ON
+        DOOR, DOOR_OPEN = MC_TEXTURES.OAK_DOOR, MC_TEXTURES.OAK_DOOR_OPEN
+        TNT = MC_TEXTURES.TNT
+
+        conductive = {LEVER, LEVER_ON, WIRE, WIRE_ON}
+        neighbors_6 = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
+
+        # 1. Discover connected conductive network & adjacent devices within radius 12
+        visited: set[tuple[int, int, int]] = set()
+        q = deque([(origin_x, origin_y, origin_z, 0)])
+        sources: list[tuple[int, int, int]] = []
+        wires: set[tuple[int, int, int]] = set()
+        devices: set[tuple[int, int, int]] = set()
+
+        while q and len(visited) < 96:
+            cx, cy, cz, depth = q.popleft()
+            if (cx, cy, cz) in visited or depth > 12:
+                continue
+            visited.add((cx, cy, cz))
+            mat = w.get_block(cx, cy, cz)
+            if mat == LEVER_ON:
+                sources.append((cx, cy, cz))
+            if mat in (WIRE, WIRE_ON):
+                wires.add((cx, cy, cz))
+            if mat in conductive or (cx == origin_x and cy == origin_y and cz == origin_z):
+                for dx, dy, dz in neighbors_6:
+                    nx, ny, nz = cx + dx, cy + dy, cz + dz
+                    nm = w.get_block(nx, ny, nz)
+                    if nm in conductive and (nx, ny, nz) not in visited:
+                        q.append((nx, ny, nz, depth + 1))
+                    elif nm in (LAMP, LAMP_ON, DOOR, DOOR_OPEN, TNT):
+                        devices.add((nx, ny, nz))
+
+        # 2. Flood power outward from all active LEVER_ON sources (max 12 blocks!)
+        powered: set[tuple[int, int, int]] = set()
+        pq = deque([(sx, sy, sz, 0) for sx, sy, sz in sources])
+        while pq:
+            px, py, pz, dist = pq.popleft()
+            if (px, py, pz) in powered or dist > 12:
+                continue
+            powered.add((px, py, pz))
+            for dx, dy, dz in neighbors_6:
+                nx, ny, nz = px + dx, py + dy, pz + dz
+                nm = w.get_block(nx, ny, nz)
+                if nm in (WIRE, WIRE_ON, LEVER_ON) and (nx, ny, nz) not in powered:
+                    pq.append((nx, ny, nz, dist + 1))
+                elif nm in (LAMP, LAMP_ON, DOOR, DOOR_OPEN, TNT):
+                    powered.add((nx, ny, nz))
+
+        # 3. Apply live state transitions to Wires, Lamps, Doors & ignite powered TNT!
+        changed = 0
+        for pos in wires:
+            want = WIRE_ON if pos in powered else WIRE
+            if w.get_block(*pos) != want:
+                w.set_block(*pos, want)
+                changed += 1
+        for pos in devices:
+            cur = w.get_block(*pos)
+            is_on = pos in powered
+            if cur in (LAMP, LAMP_ON):
+                want = LAMP_ON if is_on else LAMP
+                if cur != want:
+                    w.set_block(*pos, want)
+                    self._lights_dirty = True
+                    changed += 1
+            elif cur in (DOOR, DOOR_OPEN):
+                want = DOOR_OPEN if is_on else DOOR
+                if cur != want:
+                    w.set_block(*pos, want)
+                    self.play_sfx(self.sound_door)
+                    changed += 1
+            elif cur == TNT and is_on:
+                self.ignite_tnt(*pos, fuse=1.6)
+                changed += 1
+
+        if sources:
+            self.unlock_achievement("redstone")
+        return changed
+
+    def build_or_ignite_nether_portal(self, bx: int, by: int, bz: int) -> bool:
+        """Ignite a classic 4x5 Obsidian Nether Portal archway centered on `(bx, by, bz)`."""
+        # Build clean 4-wide x 5-tall Obsidian frame along X with 2x3 animated violet Portal core!
+        for dx in range(-1, 3):
+            for dy in range(0, 5):
+                px, py, pz = bx + dx, by + dy, bz
+                is_frame = (dx in (-1, 2)) or (dy in (0, 4))
+                if is_frame:
+                    self.world.set_block(px, py, pz, MC_TEXTURES.OBSIDIAN)
+                else:
+                    self.world.set_block(px, py, pz, MC_TEXTURES.NETHER_PORTAL)
+        self._lights_dirty = True
+        self.play_sfx(self.sound_portal)
+        self._emit_3d_fx((bx + 0.5, by + 2.0, bz + 0.5), (186, 86, 255), count=28, shockwave=True)
+        self.show_toast("Nether Portal Ignited! Step inside to warp", color=(198, 128, 255), duration=2.4)
+        return True
+
+    def travel_nether_portal(self) -> str:
+        """Seamlessly warp between Infinite Overworld and Volcanic Nether preserving inventory, armor, XP, & wolves!"""
+        cur_biome = self._current_biome_name()
+        is_in_nether = bool(self._biome_preset.get("nether", False))
+        target_idx = 0 if is_in_nether else 2  # 0=Infinite Overworld, 2=Volcanic Nether
+
+        # Snapshot current dimension edits, chests, crops, and return pose
+        px, py, pz = self.body.position
+        self._dim_cache[cur_biome] = {
+            "overrides": self.world.export_overrides(MC_TEXTURES.material_to_id),
+            "chests": {k: v.to_list() for k, v in self.chests.items()},
+            "crops": dict(self.growing_crops),
+            "pos": (float(px), float(py), float(pz)),
+        }
+        tamed_wolves_n = sum(1 for m in self.mob_manager.mobs if m.alive and m.species == "wolf" and m.tamed)
+
+        # Preserve full player progression across dimensions!
+        saved_inv = self.inventory.to_list()
+        saved_armor = self.inventory.armor_to_list()
+        saved_hp = self.player_hp
+        saved_hunger = self.player_hunger
+        saved_xp = self.player_xp
+        saved_lvl = self.player_level
+        saved_pots = dict(self.active_potions)
+        saved_achs = set(self.unlocked_achievements)
+        saved_respawn = self.respawn_pos
+        saved_cache = dict(self._dim_cache)
+
+        self.config.config_visuals["biome_value"] = target_idx
+        self.reset_world(regenerate=True)
+
+        # Restore progression & dimension cache!
+        self.inventory.from_list(saved_inv)
+        self.inventory.armor_from_list(saved_armor)
+        self.player_hp = saved_hp
+        self.player_hunger = saved_hunger
+        self.player_xp = saved_xp
+        self.player_level = saved_lvl
+        self.active_potions = saved_pots
+        self.unlocked_achievements = saved_achs
+        self.respawn_pos = saved_respawn
+        self._dim_cache = saved_cache
+
+        new_biome = self._current_biome_name()
+        if new_biome in self._dim_cache:
+            snap = self._dim_cache[new_biome]
+            self.world.import_overrides(snap["overrides"], MC_TEXTURES.id_to_material)
+            self.chests.clear()
+            for k, sl in snap["chests"].items():
+                cs = ChestStorage()
+                cs.from_list(sl)
+                self.chests[k] = cs
+            self.growing_crops = dict(snap["crops"])
+            rx, ry, rz = snap["pos"]
+            self.body.position = (rx, ry + 0.4, rz + 2.2)
+            self.camera.position = self.body.eye_position
+        else:
+            # First arrival: construct a safe Obsidian platform & return Nether Portal right ahead!
+            nx, ny, nz = int(math.floor(self.body.aabb.x)), int(math.floor(self.body.aabb.min_y)) - 1, int(math.floor(self.body.aabb.z))
+            for ix in range(nx - 2, nx + 4):
+                for iz in range(nz - 2, nz + 5):
+                    self.world.set_block(ix, ny, iz, MC_TEXTURES.OBSIDIAN)
+                    for iy in range(ny + 1, ny + 6):
+                        self.world.remove_block(ix, iy, iz)
+            self.build_or_ignite_nether_portal(nx, ny + 1, nz + 3)
+
+        # Bring loyal tamed wolves into the new dimension!
+        for wi in range(min(tamed_wolves_n, 4)):
+            w_mob = self.mob_manager.spawn_mob("wolf", (self.body.aabb.x + 1.4 + wi * 0.7, self.body.aabb.min_y + 0.2, self.body.aabb.z - 1.2), self.scene)
+            w_mob.tame()
+
+        self._portal_cooldown = 4.5
+        self._portal_warp_timer = 0.0
+        self._lights_dirty = True
+        self.invalidate_hud_caches()
+        self.play_sfx(self.sound_portal)
+        self.unlock_achievement("into_nether")
+        self.show_toast(f"Entered {new_biome}!", color=(198, 128, 255), duration=2.6)
+        return new_biome
+
+    def summon_obsidian_titan(self, bx: int, by: int, bz: int):
+        """Summon The Obsidian Titan (120-HP 3D Boss!) from a placed Boss Altar."""
+        self.world.remove_block(bx, by, bz)
+        self._lights_dirty = True
+        boss = self.mob_manager.spawn_mob("nether_boss", (bx + 0.5, float(by) + 0.1, bz + 0.5), self.scene)
+        self.play_sfx(self.sound_boss_roar)
+        self._emit_3d_fx((bx + 0.5, by + 1.4, bz + 0.5), (255, 118, 36), count=40, shockwave=True)
+        self.screen_shake.trigger(intensity=10.0, duration=0.45)
+        self.show_toast("THE OBSIDIAN TITAN HAS AWAKENED!", color=(255, 88, 72), duration=3.0)
+        return boss
+
+    def _on_boss_defeated(self, x: float, y: float, z: float) -> None:
+        self._spawn_dropped_item("nether_star", x, y + 0.4, z)
+        self._spawn_dropped_item("golden_apple", x + 0.4, y + 0.4, z)
+        self._spawn_dropped_item("diamond", x - 0.4, y + 0.4, z)
+        self._spawn_dropped_item("diamond", x, y + 0.4, z + 0.4)
+        self.add_xp(50.0)
+        self.unlock_achievement("titan_slayer")
+        self._emit_3d_fx((x, y + 1.0, z), (255, 224, 96), count=48, shockwave=True)
+        self.show_toast("VICTORY! The Obsidian Titan is Defeated!", color=(250, 204, 21), duration=3.5)
 
     def shoot_bow(self) -> bool:
         """Fire a real 3D Arrow projectile along the camera aim vector when holding a Bow."""
@@ -625,6 +936,8 @@ class BlockBoundGame(Interface):
         ex, ey, ez = self.camera.position
         origin = (float(ex) + float(fwd[0]) * 0.65, float(ey) - 0.10 + float(fwd[1]) * 0.65, float(ez) + float(fwd[2]) * 0.65)
         arrow_dmg = 12.0 if stack.enchantment == "power" else 8.0
+        if self.active_potions.get("strength", 0.0) > 0.0:
+            arrow_dmg += 5.0
         arrow = Arrow3D(origin, (float(fwd[0]), float(fwd[1]) + 0.04, float(fwd[2])), self.scene, owner="player", speed=25.0, damage=arrow_dmg)
         self.arrows.append(arrow)
         self._bow_cooldown = 0.34
@@ -710,6 +1023,7 @@ class BlockBoundGame(Interface):
         st.enchantment = str(ed["id"])
         self.play_sfx(self.sound_enchant)
         self.invalidate_hud_caches()
+        self.unlock_achievement("enchanter")
         self.show_toast(f"Enchanted {st.name}!", color=(198, 132, 255), duration=2.2)
         return True
 
@@ -869,8 +1183,19 @@ class BlockBoundGame(Interface):
             return False
         col = self.current_hit.color
         if self.world.remove_block(bx, by, bz):
-            if broken_mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE, MC_TEXTURES.ENCHANTING_TABLE):
+            if broken_mat in (
+                MC_TEXTURES.TORCH,
+                MC_TEXTURES.GLOWSTONE,
+                MC_TEXTURES.LAVA,
+                MC_TEXTURES.FURNACE,
+                MC_TEXTURES.ENCHANTING_TABLE,
+                MC_TEXTURES.NETHER_PORTAL,
+                MC_TEXTURES.REDSTONE_LAMP_ON,
+                MC_TEXTURES.BOSS_ALTAR,
+            ):
                 self._lights_dirty = True
+            if broken_mat in (MC_TEXTURES.LEVER, MC_TEXTURES.LEVER_ON, MC_TEXTURES.REDSTONE_WIRE, MC_TEXTURES.REDSTONE_WIRE_ON):
+                self.propagate_redstone(bx, by, bz)
             self.growing_crops.pop((bx, by, bz), None)
             # Breaking a placed Storage Chest spills all stored items back safely as 3D drops!
             stored_chest = self.chests.pop((bx, by, bz), None)
@@ -901,15 +1226,26 @@ class BlockBoundGame(Interface):
                     self.invalidate_hud_caches()
                 self.player_hunger = max(0.0, self.player_hunger - 0.08)
 
-                # XP rewards from mining Ores & harvesting ripe Wheat!
+                # XP rewards & Advancements from mining Wood, Stone, Ores & harvesting ripe Wheat!
+                if broken_mat in (MC_TEXTURES.OAK_LOG, MC_TEXTURES.SPRUCE_LOG):
+                    self.unlock_achievement("first_wood")
+                elif broken_mat in (MC_TEXTURES.STONE, MC_TEXTURES.COBBLESTONE):
+                    self.unlock_achievement("miner")
                 if broken_mat == MC_TEXTURES.COAL_ORE:
                     self.add_xp(2.0)
+                    self.unlock_achievement("miner")
                 elif broken_mat == MC_TEXTURES.IRON_ORE:
                     self.add_xp(3.0)
+                    self.unlock_achievement("miner")
                 elif broken_mat == MC_TEXTURES.GOLD_ORE:
                     self.add_xp(4.0)
+                    self.unlock_achievement("miner")
+                elif broken_mat == MC_TEXTURES.REDSTONE_ORE:
+                    self.add_xp(4.0)
+                    self.unlock_achievement("miner")
                 elif broken_mat == MC_TEXTURES.DIAMOND_ORE:
                     self.add_xp(7.0)
+                    self.unlock_achievement("miner")
                 elif broken_mat == MC_TEXTURES.WHEAT_3:
                     self.add_xp(2.0)
 
@@ -951,6 +1287,24 @@ class BlockBoundGame(Interface):
             if target_mat == MC_TEXTURES.TNT:
                 self.ignite_tnt(bx, by, bz)
                 return False
+            if target_mat == MC_TEXTURES.BOSS_ALTAR:
+                self.summon_obsidian_titan(bx, by, bz)
+                return False
+            if target_mat in (MC_TEXTURES.LEVER, MC_TEXTURES.LEVER_ON):
+                new_lv = MC_TEXTURES.LEVER_ON if target_mat == MC_TEXTURES.LEVER else MC_TEXTURES.LEVER
+                self.world.set_block(bx, by, bz, new_lv)
+                self.play_sfx(self.sound_lever)
+                self._hand_swing_timer = 0.16
+                self.propagate_redstone(bx, by, bz)
+                return False
+            if target_mat == MC_TEXTURES.OBSIDIAN:
+                held_st = self.inventory.get_slot(self.selected_slot % HOTBAR_SLOTS)
+                if held_st is not None and held_st.is_flint_steel:
+                    self.build_or_ignite_nether_portal(bx, by, bz)
+                    if not self.fly_mode:
+                        self.inventory.damage_slot_tool(self.selected_slot % HOTBAR_SLOTS, 1)
+                        self.invalidate_hud_caches()
+                    return False
             if target_mat == MC_TEXTURES.OAK_DOOR:
                 self.world.set_block(bx, by, bz, MC_TEXTURES.OAK_DOOR_OPEN)
                 self.play_sfx(self.sound_door)
@@ -996,6 +1350,21 @@ class BlockBoundGame(Interface):
             if stack.is_food:
                 self.try_eat_held_food()
                 return False
+            if stack.is_potion:
+                self.try_drink_held_potion()
+                return False
+            # Redstone Dust places live conductive Redstone Wire!
+            if stack.is_redstone:
+                if not self.world.has_block(ax, ay, az):
+                    self.world.set_block(ax, ay, az, MC_TEXTURES.REDSTONE_WIRE)
+                    self._hand_swing_timer = 0.16
+                    self.play_sfx(self.sound_place)
+                    if not self.fly_mode:
+                        self.inventory.consume_slot(slot_idx, 1)
+                        self.invalidate_hud_caches()
+                    self.propagate_redstone(ax, ay, az)
+                    return True
+                return False
             # Iron Hoe: till Grass/Dirt into moist Farmland!
             if stack.is_hoe:
                 if target_mat in (MC_TEXTURES.GRASS, MC_TEXTURES.DIRT) and not self.world.has_block(bx, by + 1, bz):
@@ -1015,6 +1384,7 @@ class BlockBoundGame(Interface):
                     self.growing_crops[(bx, by + 1, bz)] = 0.0
                     self._hand_swing_timer = 0.18
                     self.play_sfx(self.sound_place)
+                    self.unlock_achievement("farmer")
                     if not self.fly_mode:
                         self.inventory.consume_slot(slot_idx, 1)
                         self.invalidate_hud_caches()
@@ -1039,6 +1409,15 @@ class BlockBoundGame(Interface):
                     return False
                 elif stack.item_id in ("water_bucket", "lava_bucket"):
                     liq_mat = MC_TEXTURES.WATER if stack.item_id == "water_bucket" else MC_TEXTURES.LAVA
+                    # Authentic Minecraft physics: pouring Water adjacent to Lava hardens into Obsidian!
+                    if liq_mat == MC_TEXTURES.WATER:
+                        adj_lava = any(
+                            self.world.get_block(ax + dx, ay + dy, az + dz) == MC_TEXTURES.LAVA
+                            for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
+                        )
+                        if adj_lava:
+                            liq_mat = MC_TEXTURES.OBSIDIAN
+                            self.show_toast("Water + Lava formed Obsidian!", color=(198, 128, 255), duration=1.8)
                     self.world.set_block(ax, ay, az, liq_mat)
                     if liq_mat == MC_TEXTURES.LAVA:
                         self._lights_dirty = True
@@ -1060,8 +1439,10 @@ class BlockBoundGame(Interface):
 
         self._hand_swing_timer = 0.20
         self.world.set_block(ax, ay, az, mat)
-        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE, MC_TEXTURES.ENCHANTING_TABLE):
+        if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.GLOWSTONE, MC_TEXTURES.LAVA, MC_TEXTURES.FURNACE, MC_TEXTURES.ENCHANTING_TABLE, MC_TEXTURES.BOSS_ALTAR):
             self._lights_dirty = True
+        if mat in (MC_TEXTURES.LEVER, MC_TEXTURES.REDSTONE_LAMP, MC_TEXTURES.OAK_DOOR, MC_TEXTURES.TNT):
+            self.propagate_redstone(ax, ay, az)
         if mat == MC_TEXTURES.CHEST and (ax, ay, az) not in self.chests:
             self.chests[(ax, ay, az)] = ChestStorage()
         if not self.fly_mode and stack is not None:
@@ -1090,7 +1471,15 @@ class BlockBoundGame(Interface):
         hit_any = self.world.raycast(self.camera.position, self.camera.forward, max_distance=max_distance, skip_non_solid=False)
         if hit_any is not None:
             mat = self.world.get_block(*hit_any.block_pos)
-            if mat in (MC_TEXTURES.TORCH, MC_TEXTURES.OAK_DOOR_OPEN, MC_TEXTURES.WHEAT_1, MC_TEXTURES.WHEAT_2, MC_TEXTURES.WHEAT_3):
+            if mat in (
+                MC_TEXTURES.TORCH,
+                MC_TEXTURES.OAK_DOOR_OPEN,
+                MC_TEXTURES.WHEAT_1,
+                MC_TEXTURES.WHEAT_2,
+                MC_TEXTURES.WHEAT_3,
+                MC_TEXTURES.REDSTONE_WIRE,
+                MC_TEXTURES.REDSTONE_WIRE_ON,
+            ):
                 return hit_any
             held = self.inventory.get_slot(self.selected_slot % HOTBAR_SLOTS)
             if held is not None and held.item_id == "bucket" and mat in (MC_TEXTURES.WATER, MC_TEXTURES.LAVA):
@@ -1119,6 +1508,9 @@ class BlockBoundGame(Interface):
             LAVA = MC_TEXTURES.LAVA
             FURNACE = MC_TEXTURES.FURNACE
             ENCHANT = MC_TEXTURES.ENCHANTING_TABLE
+            PORTAL = MC_TEXTURES.NETHER_PORTAL
+            RLAMP = MC_TEXTURES.REDSTONE_LAMP_ON
+            ALTAR = MC_TEXTURES.BOSS_ALTAR
 
             water_lvl = int(self._biome_preset.get("water_level", 6))
             on_surface = py >= water_lvl + 1.5
@@ -1139,6 +1531,12 @@ class BlockBoundGame(Interface):
                             kind = "furnace"
                         elif mat is ENCHANT:
                             kind = "enchant"
+                        elif mat is PORTAL:
+                            kind = "portal"
+                        elif mat is RLAMP:
+                            kind = "rlamp"
+                        elif mat is ALTAR:
+                            kind = "altar"
                         elif mat is LAVA and ((bx + bz) & 1) == 0:
                             # Skip deeply buried cave lava lights when exploring up on the surface!
                             if on_surface and by <= 2:
@@ -1230,6 +1628,38 @@ class BlockBoundGame(Interface):
                         color=(168, 142, 255),
                     )
                 )
+            elif kind == "portal":
+                pulse = 1.0 + 0.12 * math.sin(self._elapsed * 6.0 + by)
+                dyn_lights.append(
+                    PointLight(
+                        position=(bx + 0.5, by + 0.5, bz + 0.5),
+                        intensity=1.18 * pulse,
+                        attenuation=0.065,
+                        radius=13.0,
+                        color=(196, 98, 255),
+                    )
+                )
+            elif kind == "rlamp":
+                dyn_lights.append(
+                    PointLight(
+                        position=(bx + 0.5, by + 0.5, bz + 0.5),
+                        intensity=1.35,
+                        attenuation=0.055,
+                        radius=15.0,
+                        color=(255, 224, 138),
+                    )
+                )
+            elif kind == "altar":
+                pulse = 1.0 + 0.10 * math.sin(self._elapsed * 7.0)
+                dyn_lights.append(
+                    PointLight(
+                        position=(bx + 0.5, by + 0.9, bz + 0.5),
+                        intensity=1.12 * pulse,
+                        attenuation=0.075,
+                        radius=11.0,
+                        color=(255, 114, 48),
+                    )
+                )
             else:  # lava
                 pulse = 1.0 + 0.07 * math.sin(self._elapsed * 5.0 + bx + bz)
                 dyn_lights.append(
@@ -1272,6 +1702,8 @@ class BlockBoundGame(Interface):
         dmg = MC_TEXTURES.get_attack_damage(held_id)
         if held is not None and held.enchantment == "sharpness":
             dmg += 3.5
+        if self.active_potions.get("strength", 0.0) > 0.0:
+            dmg += 5.0
         defeated = mob.take_damage(dmg, knock_dx=float(fwd[0]), knock_dz=float(fwd[2]))
         self.play_sfx(self.sound_slash if (held is not None and held.is_tool) else self.sound_break)
         if not self.fly_mode:
@@ -1284,9 +1716,16 @@ class BlockBoundGame(Interface):
                 self.invalidate_hud_caches()
         self._emit_3d_fx((mx, my, mz), (235, 72, 72) if not defeated else (255, 224, 130), count=14 if defeated else 8, shockwave=defeated)
         if defeated:
-            drop_id = mob.drop_item_id()
-            self._spawn_dropped_item(drop_id, mx, my, mz)
-            self.add_xp(5.0 if mob.hostile else 2.0)
+            if mob.is_boss:
+                self._on_boss_defeated(mx, my, mz)
+            else:
+                drop_id = mob.drop_item_id()
+                self._spawn_dropped_item(drop_id, mx, my, mz)
+                if mob.species == "skeleton":
+                    self._spawn_dropped_item("bone", mx + 0.3, my + 0.2, mz)
+                self.add_xp(5.0 if mob.hostile else 2.0)
+                if mob.hostile:
+                    self.unlock_achievement("monster_hunter")
         return True
 
     def damage_player(self, amount: float, reason: str = "", bypass_armor: bool = False) -> None:
@@ -1527,11 +1966,21 @@ class BlockBoundGame(Interface):
                 self.play_sfx(self.sound_arrow_hit)
                 self._emit_3d_fx((mx, my, mz), (255, 224, 130) if defeated else (235, 72, 72), count=12 if defeated else 7, shockwave=defeated)
                 if defeated:
-                    self._spawn_dropped_item(target.drop_item_id(), mx, my, mz)
-                    self.add_xp(5.0 if target.hostile else 2.0)
+                    if target.is_boss:
+                        self._on_boss_defeated(mx, my, mz)
+                    else:
+                        self._spawn_dropped_item(target.drop_item_id(), mx, my, mz)
+                        if target.species == "skeleton":
+                            self._spawn_dropped_item("bone", mx + 0.3, my + 0.2, mz)
+                        self.add_xp(5.0 if target.hostile else 2.0)
+                        if target.hostile:
+                            self.unlock_achievement("monster_hunter")
             elif hit_kind == "player":
-                self.play_sfx(self.sound_arrow_hit)
-                self.damage_player(arr.damage, reason="Hit by Skeleton Arrow!")
+                self.play_sfx(self.sound_explosion if arr.is_fireball else self.sound_arrow_hit)
+                self.damage_player(arr.damage, reason="Hit by Titan Fireball!" if arr.is_fireball else "Hit by Skeleton Arrow!")
+            elif hit_kind == "fireball_voxel" and target is not None:
+                self.play_sfx(self.sound_explosion)
+                self._emit_3d_fx(target, (255, 136, 36), count=22, shockwave=True)
             elif hit_kind == "voxel":
                 self.play_sfx(self.sound_arrow_hit)
             if arr.alive:
@@ -1552,6 +2001,17 @@ class BlockBoundGame(Interface):
             self._toast_timer = max(0.0, self._toast_timer - dt)
         if self._bow_cooldown > 0.0:
             self._bow_cooldown = max(0.0, self._bow_cooldown - dt)
+        if self._portal_cooldown > 0.0:
+            self._portal_cooldown = max(0.0, self._portal_cooldown - dt)
+        if self._ach_banner is not None:
+            t_title, t_desc, t_rem = self._ach_banner
+            t_rem -= dt
+            self._ach_banner = (t_title, t_desc, t_rem) if t_rem > 0.0 else None
+        if self.active_potions:
+            for k in list(self.active_potions.keys()):
+                self.active_potions[k] -= dt
+                if self.active_potions[k] <= 0.0:
+                    del self.active_potions[k]
 
         self.sky_dome.update(dt)
         pal = self.sky_dome.sync_lighting(self.renderer.light, self.renderer.fog)
@@ -1712,10 +2172,30 @@ class BlockBoundGame(Interface):
             for origin, direction in mob_ev.get("skeleton_arrows", ()):
                 self.arrows.append(Arrow3D(origin, direction, self.scene, owner="mob", speed=18.5, damage=3.0))
                 self.play_sfx(self.sound_bow)
+            for origin, direction in mob_ev.get("boss_fireballs", ()):
+                self.arrows.append(Arrow3D(origin, direction, self.scene, owner="mob", speed=16.5, damage=6.0, is_fireball=True))
+                self.play_sfx(self.sound_boss_roar)
             for bx, by, bz in mob_ev["burn_positions"]:
                 self._emit_3d_fx((bx, by, bz), (255, 140, 36), count=3, shockwave=False)
             for dx, dy, dz, drop_id in mob_ev["killed_drops"]:
                 self._spawn_dropped_item(drop_id, dx, dy, dz)
+            if mob_ev.get("boss_defeated"):
+                px_b, py_b, pz_b = self.body.position
+                self._on_boss_defeated(px_b, py_b, pz_b)
+
+            # Nether Portal swirling warp check when player stands inside an active Portal!
+            if self._portal_cooldown <= 0.0 and self.world is not None:
+                pmat = self.world.get_block(
+                    int(math.floor(self.body.aabb.x)),
+                    int(math.floor(self.body.aabb.min_y + 0.5)),
+                    int(math.floor(self.body.aabb.z)),
+                )
+                if pmat == MC_TEXTURES.NETHER_PORTAL:
+                    self._portal_warp_timer += dt
+                    if self._portal_warp_timer >= 1.35:
+                        self.travel_nether_portal()
+                else:
+                    self._portal_warp_timer = max(0.0, self._portal_warp_timer - dt * 2.0)
 
         if self.body.aabb.y < -6.5:
             self.fell_into_void = True
@@ -1867,6 +2347,11 @@ class BlockBoundGame(Interface):
                     continue
                 if event.key == K_e and self.main == -1 and self.mode_game.get("Player"):
                     self.toggle_inventory()
+                elif event.key == K_l and self.main == -1 and self.mode_game.get("Player"):
+                    if self.active_modal == "advancements":
+                        self.close_modal()
+                    else:
+                        self.open_modal("advancements")
                 elif event.key in (K_p, K_ESCAPE):
                     if self.main == -1:
                         if self.inventory_open:
@@ -1894,6 +2379,11 @@ class BlockBoundGame(Interface):
                         self._cycle_time_of_day()
                     elif event.key == K_g:
                         self.cycle_weather()
+                    elif event.key == K_l:
+                        if self.active_modal == "advancements":
+                            self.close_modal()
+                        else:
+                            self.open_modal("advancements")
                     elif event.key == K_m:
                         self.minimap_enabled = not self.minimap_enabled
                         self.play_sfx(self.sound_click)
@@ -1925,16 +2415,19 @@ class BlockBoundGame(Interface):
                             self._mining_held = True
                             self._hand_swing_timer = 0.20
                 elif event.button == 3:
-                    # Right-click: functional block (Table/Furnace/Chest/Door/Bed), else shoot Bow / equip Armor / eat Food / place block!
-                    if not self.place_targeted_block() and not self.inventory_open:
-                        st = self.inventory.get_slot(self.selected_slot % HOTBAR_SLOTS)
-                        if st is not None and self.current_hit is None:
-                            if st.is_bow:
-                                self.shoot_bow()
-                            elif st.is_armor:
-                                self.try_equip_held_armor()
-                            elif st.is_food:
-                                self.try_eat_held_food()
+                    # Right-click: tame/feed Wolf first, then interact/place block, else shoot Bow / drink Potion / equip Armor / eat Food in air!
+                    if not self.try_tame_or_feed_wolf():
+                        if not self.place_targeted_block() and not self.inventory_open:
+                            st = self.inventory.get_slot(self.selected_slot % HOTBAR_SLOTS)
+                            if st is not None and self.current_hit is None:
+                                if st.is_bow:
+                                    self.shoot_bow()
+                                elif st.is_potion:
+                                    self.try_drink_held_potion()
+                                elif st.is_armor:
+                                    self.try_equip_held_armor()
+                                elif st.is_food:
+                                    self.try_eat_held_food()
             elif event.type == MOUSEBUTTONUP and event.button == 1:
                 self._mining_held = False
                 self._mining_target = None
@@ -2559,6 +3052,131 @@ class BlockBoundGame(Interface):
             self.screen.blit(t2, (rect.x + 10, rect.y + 27))
             ry += row_h
 
+    def _draw_advancements_modal(self) -> None:
+        """Render the [L] Advancements / Milestones showcase showing all 10 BlockBound goals."""
+        self.filt(self.WIDTH, self.HEIGHT, 168, (8, 12, 22))
+        modal_w = min(self.WIDTH - 48, 820)
+        modal_h = min(self.HEIGHT - 48, 446)
+        mx = (self.WIDTH - modal_w) // 2
+        my = (self.HEIGHT - modal_h) // 2
+
+        panel = pygame.Surface((modal_w, modal_h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (18, 22, 34, 244), (0, 0, modal_w, modal_h), border_radius=10)
+        pygame.draw.rect(panel, (250, 204, 56, 245), (0, 0, modal_w, modal_h), 2, border_radius=10)
+        self.screen.blit(panel, (mx, my))
+
+        done_n = len(self.unlocked_achievements)
+        tot_n = len(ACHIEVEMENTS)
+        star_ic = MC_TEXTURES.render_item_icon("nether_star", size=34)
+        self.screen.blit(star_ic, (mx + 18, my + 12))
+        self.screen.blit(
+            self.font_ui.render(f"BLOCKBOUND ADVANCEMENTS  ({done_n}/{tot_n})", True, self.GOLDEN),
+            (mx + 60, my + 12),
+        )
+        self.screen.blit(
+            self.font_small.render("[L]/[ESC] Close  |  Complete 10 Survival, Redstone, Nether & Boss Milestones!", True, (192, 210, 232)),
+            (mx + 60, my + 40),
+        )
+
+        col_w = (modal_w - 56) // 2
+        card_h = 62
+        gap_x = 16
+        gap_y = 10
+        start_y = my + 74
+        for idx, (aid, title, desc) in enumerate(ACHIEVEMENTS):
+            col = idx % 2
+            row = idx // 2
+            cx = mx + 20 + col * (col_w + gap_x)
+            cy = start_y + row * (card_h + gap_y)
+            unlocked = aid in self.unlocked_achievements
+            rect = pygame.Rect(cx, cy, col_w, card_h)
+            bg = (24, 54, 42) if unlocked else (28, 32, 44)
+            bd = (250, 204, 56) if unlocked else (68, 76, 94)
+            pygame.draw.rect(self.screen, bg, rect, border_radius=7)
+            pygame.draw.rect(self.screen, bd, rect, 2 if unlocked else 1, border_radius=7)
+
+            badge_col = (74, 222, 128) if unlocked else (96, 106, 124)
+            pygame.draw.circle(self.screen, badge_col, (cx + 22, cy + card_h // 2), 11)
+            mark = "OK" if unlocked else "?"
+            ms = self.font_small.render(mark, True, (14, 18, 24) if unlocked else (210, 218, 232))
+            ms = pygame.transform.smoothscale(ms, (min(18, int(ms.get_width() * 0.78)), 12))
+            self.screen.blit(ms, (cx + 22 - ms.get_width() // 2, cy + card_h // 2 - ms.get_height() // 2))
+
+            t_s = self.font_small.render(title, True, self.GOLDEN if unlocked else (164, 174, 192))
+            d_s = self.font_small.render(desc, True, (222, 242, 230) if unlocked else (124, 134, 152))
+            d_s = pygame.transform.smoothscale(d_s, (min(col_w - 54, int(d_s.get_width() * 0.84)), 13))
+            self.screen.blit(t_s, (cx + 44, cy + 11))
+            self.screen.blit(d_s, (cx + 44, cy + 34))
+
+    def _draw_boss_bar_and_buffs(self) -> None:
+        """Render the Obsidian Titan Boss Health Bar, Active Potion Buff timers, Portal Warp tint & Advancement Banner."""
+        if not self.mode_game.get("Player"):
+            return
+
+        # 1. Purple swirling Nether Portal Warp vignette while standing in Portal!
+        if self._portal_warp_timer > 0.04:
+            p_alpha = int(min(175, (self._portal_warp_timer / 1.35) * 175.0))
+            ws = pygame.Surface((self.WIDTH, self.HEIGHT), pygame.SRCALPHA)
+            ws.fill((148, 38, 224, p_alpha))
+            self.screen.blit(ws, (0, 0))
+
+        # 2. Active Potion Buff Pills neatly stacked below the top-left Telemetry HUD
+        if self.active_potions and not self.inventory_open:
+            py_b = 96
+            for eff, rem in sorted(self.active_potions.items()):
+                if rem <= 0.0:
+                    continue
+                if eff == "speed":
+                    txt, col = f"SWIFTNESS {int(math.ceil(rem))}s", (56, 208, 246)
+                elif eff == "strength":
+                    txt, col = f"STRENGTH {int(math.ceil(rem))}s", (255, 168, 68)
+                else:
+                    txt, col = f"{eff.upper()} {int(math.ceil(rem))}s", (198, 128, 255)
+                ts = self.font_small.render(txt, True, col)
+                bw = ts.get_width() + 18
+                pill = pygame.Surface((bw, 22), pygame.SRCALPHA)
+                pygame.draw.rect(pill, (12, 18, 30, 195), (0, 0, bw, 22), border_radius=5)
+                pygame.draw.rect(pill, (*col, 235), (0, 0, bw, 22), 1, border_radius=5)
+                pill.blit(ts, (9, 3))
+                self.screen.blit(pill, (10, py_b))
+                py_b += 26
+
+        # 3. Epic Top-Center Boss Health Bar whenever The Obsidian Titan is alive!
+        active_boss = next((m for m in self.mob_manager.mobs if m.alive and m.is_boss), None)
+        if active_boss is not None and not self.inventory_open:
+            bw = 340
+            bx = (self.WIDTH - bw) // 2
+            by = 112
+            ratio = max(0.0, min(1.0, active_boss.hp / max(1.0, active_boss.max_hp)))
+            lbl = self.font_small.render(f"THE OBSIDIAN TITAN  ({int(math.ceil(active_boss.hp))}/{int(active_boss.max_hp)})", True, (255, 220, 148))
+            lbl_sh = self.font_small.render(f"THE OBSIDIAN TITAN  ({int(math.ceil(active_boss.hp))}/{int(active_boss.max_hp)})", True, (18, 10, 18))
+            self.screen.blit(lbl_sh, ((self.WIDTH - lbl.get_width()) // 2 + 1, by - 19))
+            self.screen.blit(lbl, ((self.WIDTH - lbl.get_width()) // 2, by - 20))
+            pygame.draw.rect(self.screen, (22, 12, 28), (bx - 2, by - 2, bw + 4, 14), border_radius=4)
+            pygame.draw.rect(self.screen, (198, 68, 238), (bx - 2, by - 2, bw + 4, 14), 2, border_radius=4)
+            if ratio > 0.0:
+                pygame.draw.rect(self.screen, (218, 42, 72), (bx, by, max(3, int(bw * ratio)), 10), border_radius=3)
+                pygame.draw.rect(self.screen, (255, 132, 92), (bx, by, max(3, int(bw * ratio)), 4), border_radius=2)
+
+        # 4. Golden Advancement Unlocked Slide-In Banner (top-right below Minimap!)
+        if self._ach_banner is not None and not self.inventory_open:
+            title, desc, rem = self._ach_banner
+            alpha = min(255, int(min(1.0, rem / 0.45) * 255))
+            bw, bh = 258, 52
+            surf = pygame.Surface((bw, bh), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (18, 24, 38, int(alpha * 0.92)), (0, 0, bw, bh), border_radius=8)
+            pygame.draw.rect(surf, (250, 204, 56, alpha), (0, 0, bw, bh), 2, border_radius=8)
+            h_s = self.font_small.render("ADVANCEMENT UNLOCKED!", True, (250, 204, 56))
+            h_s = pygame.transform.smoothscale(h_s, (min(bw - 16, int(h_s.get_width() * 0.80)), 12))
+            t_s = self.font_small.render(title, True, (240, 252, 244))
+            t_s = pygame.transform.smoothscale(t_s, (min(bw - 16, int(t_s.get_width() * 0.90)), 15))
+            h_s.set_alpha(alpha)
+            t_s.set_alpha(alpha)
+            surf.blit(h_s, (10, 7))
+            surf.blit(t_s, (10, 26))
+            ay_b = 152 if self.minimap_enabled else 12
+            self.screen.blit(surf, (self.WIDTH - bw - 10, ay_b))
+
     def _get_cached_hotbar(self) -> tuple[pygame.Surface, tuple[int, int]]:
         slot_size = 48 if self.WIDTH >= 860 else 42
         sel = self.selected_slot % HOTBAR_SLOTS
@@ -2587,6 +3205,14 @@ class BlockBoundGame(Interface):
             hint_txt = f"{sel_stack.name}  |  [RMB] Plant on Farmland"
         elif sel_stack.is_bucket:
             hint_txt = f"{sel_stack.name}  |  [RMB] Scoop or Pour Water/Lava"
+        elif sel_stack.is_potion:
+            hint_txt = f"{sel_stack.name}  |  [RMB] Drink Potion  [L] Goals"
+        elif sel_stack.is_tame_bone:
+            hint_txt = f"{sel_stack.name}  |  [RMB] Aim at Wolf to Tame!"
+        elif sel_stack.is_redstone:
+            hint_txt = f"{sel_stack.name}  |  [RMB] Place Redstone Circuit Wire"
+        elif sel_stack.is_flint_steel:
+            hint_txt = f"{sel_stack.name}  |  [RMB] Obsidian -> Portal  |  TNT -> Ignite"
         elif sel_stack.is_food:
             hint_txt = f"{sel_stack.name}  |  [RMB] Eat  [E] Craft  [G] Weather"
         elif sel_stack.is_tool and sel_stack.durability is not None and sel_stack.max_durability is not None:
@@ -3006,9 +3632,10 @@ class BlockBoundGame(Interface):
             # 2. First-person held 3D textured block in bottom-right
             self._draw_first_person_held_block()
 
-        # 3. Cached top-left telemetry HUD + Top-right live Minimap ([M])
+        # 3. Cached top-left telemetry HUD + Top-right live Minimap ([M]) + Boss Bar, Potions & Advancements
         self.screen.blit(self._get_cached_telemetry_hud(), (10, 10))
         self._draw_minimap()
+        self._draw_boss_bar_and_buffs()
 
         # 4. Cached 9-Slot Minecraft Isometric Textured Hotbar + Survival Hearts/Oxygen
         if self.mode_game.get("Player") and not self.inventory_open:
@@ -3016,7 +3643,7 @@ class BlockBoundGame(Interface):
             self._draw_survival_vitals(hotbar_pos, hotbar_surf.get_width())
             self.screen.blit(hotbar_surf, hotbar_pos)
 
-        # 5. Interactive Modal overlays (Inventory & Crafting / Furnace / Storage Chest / Enchanting Table)
+        # 5. Interactive Modal overlays (Inventory & Crafting / Furnace / Chest / Enchanting / Advancements)
         if self.inventory_open:
             if self.active_modal == "furnace":
                 self._draw_furnace_modal()
@@ -3024,6 +3651,8 @@ class BlockBoundGame(Interface):
                 self._draw_chest_modal()
             elif self.active_modal == "enchant":
                 self._draw_enchant_modal()
+            elif self.active_modal == "advancements":
+                self._draw_advancements_modal()
             else:
                 self._draw_inventory_modal()
 
@@ -3094,9 +3723,11 @@ class BlockBoundGame(Interface):
                             key_up=ck["key_jump"],
                         )
                         want_sprint = bool(keys[K_LSHIFT] and keys[ck["key_forward"]] and not self.fly_mode and self.player_hunger > 4.0)
-                        if want_sprint:
-                            vx *= 1.42
-                            vz *= 1.42
+                        spd_mult = 1.42 if want_sprint else 1.0
+                        if self.active_potions.get("speed", 0.0) > 0.0:
+                            spd_mult *= 1.35
+                        vx *= spd_mult
+                        vz *= spd_mult
                         self.step_simulation(
                             self.dt,
                             move_x=vx,

@@ -15,7 +15,7 @@ def _rotate_xz(dx: float, dz: float, yaw: float) -> tuple[float, float]:
 
 
 class Arrow3D:
-    """Real 3D flying projectile arrow shot by Player Bows or Skeleton Archers with gravity arc & hit detection."""
+    """Real 3D flying projectile (Arrow or blazing Boss Fireball) with gravity arc & hit detection."""
 
     def __init__(
         self,
@@ -25,10 +25,12 @@ class Arrow3D:
         owner: str = "player",
         speed: float = 24.0,
         damage: float = 8.0,
+        is_fireball: bool = False,
     ) -> None:
         self.scene: Scene3D = scene
         self.owner: str = str(owner)
         self.damage: float = float(damage)
+        self.is_fireball: bool = bool(is_fireball)
         self.x: float = float(origin[0])
         self.y: float = float(origin[1])
         self.z: float = float(origin[2])
@@ -41,22 +43,34 @@ class Arrow3D:
         self.stuck: bool = False
         self.age: float = 0.0
 
-        self.mesh: Mesh3D = Primitives.textured_box(
-            0.07,
-            0.07,
-            0.66,
-            front_texture=MC_TEXTURES.tex_iron_block,
-            back_texture=MC_TEXTURES.tex_wool,
-            side_texture=MC_TEXTURES.tex_oak_planks,
-            top_texture=MC_TEXTURES.tex_oak_planks,
-            bottom_texture=MC_TEXTURES.tex_oak_planks,
-            position=(self.x, self.y, self.z),
-        )
+        if self.is_fireball:
+            self.mesh: Mesh3D = Primitives.textured_cube(
+                size=0.36,
+                top_texture=MC_TEXTURES.tex_lava,
+                side_texture=MC_TEXTURES.tex_lava,
+                bottom_texture=MC_TEXTURES.tex_lava,
+                position=(self.x, self.y, self.z),
+            )
+        else:
+            self.mesh = Primitives.textured_box(
+                0.07,
+                0.07,
+                0.66,
+                front_texture=MC_TEXTURES.tex_iron_block,
+                back_texture=MC_TEXTURES.tex_wool,
+                side_texture=MC_TEXTURES.tex_oak_planks,
+                top_texture=MC_TEXTURES.tex_oak_planks,
+                bottom_texture=MC_TEXTURES.tex_oak_planks,
+                position=(self.x, self.y, self.z),
+            )
         self._sync_mesh()
         scene.add_mesh(self.mesh)
 
     def _sync_mesh(self) -> None:
         self.mesh.transform.position = (self.x, self.y, self.z)
+        if self.is_fireball:
+            self.mesh.transform.rotation = (self.age * 5.0, self.age * 7.0, 0.0)
+            return
         horiz = math.hypot(self.vx, self.vz)
         if horiz > 1e-4 or abs(self.vy) > 1e-4:
             yaw = math.atan2(-self.vx, -self.vz)
@@ -90,14 +104,18 @@ class Arrow3D:
 
         sub_steps = 2
         sub_dt = dt / sub_steps
+        grav = 2.8 if self.is_fireball else 14.5
         for _ in range(sub_steps):
-            self.vy -= 14.5 * sub_dt
+            self.vy -= grav * sub_dt
             self.x += self.vx * sub_dt
             self.y += self.vy * sub_dt
             self.z += self.vz * sub_dt
 
-            # Hit solid voxel -> stick cleanly into block!
+            # Hit solid voxel -> Fireballs explode/vanish; Arrows stick cleanly into block!
             if world.is_solid(math.floor(self.x), math.floor(self.y), math.floor(self.z)):
+                if self.is_fireball:
+                    self.destroy()
+                    return ("fireball_voxel", (self.x, self.y, self.z))
                 self.stuck = True
                 self.age = 0.0
                 self._sync_mesh()
@@ -145,14 +163,20 @@ class Mob3D:
         rng: random.Random | None = None,
     ) -> None:
         self.species: str = str(species).lower()
-        self.hostile: bool = self.species in ("zombie", "creeper", "skeleton")
+        self.is_boss: bool = self.species == "nether_boss"
+        self.hostile: bool = self.species in ("zombie", "creeper", "skeleton", "nether_boss")
+        self.tamed: bool = False
         self.rng: random.Random = rng if rng is not None else random.Random()
         self.scene: Scene3D = scene
 
-        if self.species == "creeper":
-            self.max_hp: float = 16.0
+        if self.is_boss:
+            self.max_hp: float = 120.0
+        elif self.species == "creeper":
+            self.max_hp = 16.0
         elif self.hostile:
             self.max_hp = 14.0
+        elif self.species == "wolf":
+            self.max_hp = 12.0
         else:
             self.max_hp = 8.0
         self.hp: float = self.max_hp
@@ -160,8 +184,12 @@ class Mob3D:
 
         self.yaw: float = self.rng.uniform(0.0, math.tau)
         self.walk_phase: float = self.rng.uniform(0.0, math.tau)
-        if self.species == "creeper":
-            self.move_speed: float = 2.45
+        if self.is_boss:
+            self.move_speed: float = 2.55
+        elif self.species == "wolf":
+            self.move_speed = 3.20
+        elif self.species == "creeper":
+            self.move_speed = 2.45
         elif self.species == "skeleton":
             self.move_speed = 2.40
         elif self.hostile:
@@ -181,12 +209,18 @@ class Mob3D:
         self._burn_tick: float = 0.0
 
         px, feet_y, pz = float(position[0]), float(position[1]), float(position[2])
-        if self.species == "creeper":
+        if self.is_boss:
+            h_mob = 2.75
+            self.body = VoxelPhysicsBody(position=(px, feet_y + h_mob * 0.5, pz), width=1.05, height=h_mob, depth=0.95, jump_speed=8.0)
+        elif self.species == "creeper":
             h_mob = 1.68
             self.body = VoxelPhysicsBody(position=(px, feet_y + h_mob * 0.5, pz), width=0.56, height=h_mob, depth=0.56, jump_speed=7.2)
         elif self.hostile:
             h_mob = 1.78
             self.body = VoxelPhysicsBody(position=(px, feet_y + h_mob * 0.5, pz), width=0.58, height=h_mob, depth=0.58, jump_speed=7.2)
+        elif self.species == "wolf":
+            h_mob = 0.92
+            self.body = VoxelPhysicsBody(position=(px, feet_y + h_mob * 0.5, pz), width=0.62, height=h_mob, depth=0.68, jump_speed=7.2)
         elif self.species == "sheep":
             h_mob = 1.18
             self.body = VoxelPhysicsBody(position=(px, feet_y + h_mob * 0.5, pz), width=0.72, height=h_mob, depth=0.72, jump_speed=6.8)
@@ -329,6 +363,89 @@ class Mob3D:
                 "leg_l": leg_l,
                 "leg_r": leg_r,
             }
+        elif self.species == "wolf":
+            fur = MC_TEXTURES.tex_wolf_fur
+            head = Primitives.textured_box(
+                0.38, 0.36, 0.42,
+                front_texture=MC_TEXTURES.tex_wolf_face,
+                side_texture=fur,
+                top_texture=fur,
+                bottom_texture=fur,
+            )
+            torso = Primitives.textured_box(
+                0.42, 0.38, 0.78,
+                side_texture=MC_TEXTURES.tex_wolf_collar if self.tamed else fur,
+                top_texture=fur,
+                bottom_texture=fur,
+            )
+            tail = Primitives.textured_box(
+                0.12, 0.12, 0.42,
+                side_texture=fur,
+                top_texture=fur,
+                bottom_texture=fur,
+                pivot_offset=(0.0, 0.0, 0.21),
+            )
+            legs = {}
+            for name in ("leg_fl", "leg_fr", "leg_bl", "leg_br"):
+                legs[name] = Primitives.textured_box(
+                    0.14, 0.38, 0.14,
+                    side_texture=fur,
+                    top_texture=fur,
+                    bottom_texture=fur,
+                    pivot_offset=(0.0, -0.19, 0.0),
+                )
+            self.parts = {"head": head, "torso": torso, "tail": tail, **legs}
+        elif self.species == "nether_boss":
+            body_tex = MC_TEXTURES.tex_boss_body
+            head = Primitives.textured_box(
+                0.76, 0.76, 0.76,
+                front_texture=MC_TEXTURES.tex_boss_face,
+                side_texture=body_tex,
+                top_texture=MC_TEXTURES.tex_gold_block,
+                bottom_texture=body_tex,
+            )
+            torso = Primitives.textured_box(
+                0.96, 1.05, 0.56,
+                side_texture=body_tex,
+                top_texture=body_tex,
+                bottom_texture=body_tex,
+            )
+            arm_l = Primitives.textured_box(
+                0.34, 1.05, 0.34,
+                side_texture=body_tex,
+                top_texture=MC_TEXTURES.tex_lava,
+                bottom_texture=body_tex,
+                pivot_offset=(0.0, -0.45, 0.0),
+            )
+            arm_r = Primitives.textured_box(
+                0.34, 1.05, 0.34,
+                side_texture=body_tex,
+                top_texture=MC_TEXTURES.tex_lava,
+                bottom_texture=body_tex,
+                pivot_offset=(0.0, -0.45, 0.0),
+            )
+            leg_l = Primitives.textured_box(
+                0.36, 0.96, 0.36,
+                side_texture=body_tex,
+                top_texture=body_tex,
+                bottom_texture=body_tex,
+                pivot_offset=(0.0, -0.48, 0.0),
+            )
+            leg_r = Primitives.textured_box(
+                0.36, 0.96, 0.36,
+                side_texture=body_tex,
+                top_texture=body_tex,
+                bottom_texture=body_tex,
+                pivot_offset=(0.0, -0.48, 0.0),
+            )
+            self.parts = {
+                "head": head,
+                "torso": torso,
+                "arm_l": arm_l,
+                "arm_r": arm_r,
+                "leg_l": leg_l,
+                "leg_r": leg_r,
+            }
         elif self.species == "sheep":
             wool = MC_TEXTURES.tex_sheep_wool
             head = Primitives.textured_box(
@@ -416,6 +533,29 @@ class Mob3D:
             return True
         return False
 
+    def tame(self) -> bool:
+        """Tame a wild Wolf companion: equips iconic Red Collar, boosts HP, and defends the player!"""
+        if self.species != "wolf" or self.tamed or not self.alive:
+            return False
+        self.tamed = True
+        self.max_hp = 24.0
+        self.hp = self.max_hp
+        # Rebuild torso with red collar texture so it's unmistakable in 3D!
+        old_torso = self.parts.get("torso")
+        if old_torso is not None:
+            self.scene.remove_mesh(old_torso)
+        new_torso = Primitives.textured_box(
+            0.42, 0.38, 0.78,
+            side_texture=MC_TEXTURES.tex_wolf_collar,
+            top_texture=MC_TEXTURES.tex_wolf_collar,
+            bottom_texture=MC_TEXTURES.tex_wolf_fur,
+        )
+        self.parts["torso"] = new_torso
+        self._orig_colors["torso"] = new_torso.face_colors.copy()
+        self.scene.add_mesh(new_torso)
+        self._sync_part_transforms()
+        return True
+
     def drop_item_id(self) -> str:
         if self.species == "sheep":
             return "wool"
@@ -425,6 +565,10 @@ class Mob3D:
             return "coal_ore"
         if self.species == "skeleton":
             return "arrow"
+        if self.species == "wolf":
+            return "bone"
+        if self.species == "nether_boss":
+            return "nether_star"
         return "raw_pork"
 
     def _sync_part_transforms(self) -> None:
@@ -465,6 +609,23 @@ class Mob3D:
             _place("arm_r", +0.29, 1.24, 0.0, rx=1.48)
             _place("leg_l", -0.11, 0.68, 0.0, rx=swing)
             _place("leg_r", +0.11, 0.68, 0.0, rx=-swing)
+        elif self.species == "wolf":
+            _place("torso", 0.0, 0.56, 0.0)
+            _place("head", 0.0, 0.66, -0.48, rx=math.sin(self.walk_phase * 0.5) * 0.06)
+            wag = math.sin(self.walk_phase * 2.2) * (0.45 if self.tamed else 0.15)
+            _place("tail", 0.0, 0.60, +0.36, rx=-0.35 if self.tamed else -0.65, ry_off=wag)
+            _place("leg_fl", -0.14, 0.38, -0.24, rx=swing)
+            _place("leg_fr", +0.14, 0.38, -0.24, rx=-swing)
+            _place("leg_bl", -0.14, 0.38, +0.24, rx=-swing)
+            _place("leg_br", +0.14, 0.38, +0.24, rx=swing)
+        elif self.species == "nether_boss":
+            _place("torso", 0.0, 1.48, 0.0)
+            _place("head", 0.0, 2.38, 0.0, rx=math.sin(self.walk_phase * 0.5) * 0.08)
+            arm_sway = math.sin(self.walk_phase) * 0.25
+            _place("arm_l", -0.68, 1.88, 0.0, rx=0.95 + arm_sway)
+            _place("arm_r", +0.68, 1.88, 0.0, rx=0.95 - arm_sway)
+            _place("leg_l", -0.24, 0.96, 0.0, rx=swing * 0.8)
+            _place("leg_r", +0.24, 0.96, 0.0, rx=-swing * 0.8)
         elif self.species == "sheep":
             _place("torso", 0.0, 0.72, 0.0)
             _place("head", 0.0, 0.88, -0.56, rx=math.sin(self.walk_phase * 0.5) * 0.08)
@@ -498,10 +659,11 @@ class Mob3D:
         player_pos: tuple[float, float, float],
         day_factor: float = 1.0,
         player_vulnerable: bool = True,
+        all_mobs: list[Mob3D] | None = None,
     ) -> dict:
         """
-        Advance AI, physics, limb animation, sunlight burn (zombies), and melee attacks.
-        Returns event dict: `{"damage_player": float, "burning": bool, "died": bool}`.
+        Advance AI, physics, limb animation, sunlight burn, Creeper fuse, Skeleton arrows,
+        Obsidian Titan Boss fireballs, and Tamed Wolf companion defense!
         """
         events: dict = {
             "damage_player": 0.0,
@@ -510,6 +672,8 @@ class Mob3D:
             "hiss": False,
             "exploded": None,
             "shoot_arrow": None,
+            "shoot_fireball": None,
+            "wolf_kill": None,
         }
         if not self.alive:
             return events
@@ -584,6 +748,19 @@ class Mob3D:
                         origin = (mx + nx * 0.45, my + 1.35, mz + nz * 0.45)
                         dy_aim = (py + 0.25) - (my + 1.35) + dist_p * 0.055
                         events["shoot_arrow"] = (origin, (dx_p, dy_aim, dz_p))
+                elif self.species == "nether_boss":
+                    # Towering Obsidian Titan Boss: relentless melee slam + blazing 3D Fireballs!
+                    if dist_p > 2.2:
+                        move_x = nx * self.move_speed
+                        move_z = nz * self.move_speed
+                    if dist_3d < 2.6 and self.attack_cooldown <= 0.0:
+                        self.attack_cooldown = 1.35
+                        events["damage_player"] = 6.0
+                    elif 3.5 <= dist_p <= 22.0 and self.attack_cooldown <= 0.0:
+                        self.attack_cooldown = 2.4
+                        origin = (mx + nx * 0.75, my + 2.15, mz + nz * 0.75)
+                        dy_aim = (py + 0.15) - (my + 2.15) + dist_p * 0.015
+                        events["shoot_fireball"] = (origin, (dx_p, dy_aim, dz_p))
                 else:  # zombie melee
                     if dist_p > 1.15:
                         move_x = nx * self.move_speed
@@ -607,6 +784,46 @@ class Mob3D:
                         self.wander_dir = (0.0, 0.0)
                 move_x = self.wander_dir[0] * (self.move_speed * 0.55)
                 move_z = self.wander_dir[1] * (self.move_speed * 0.55)
+        elif self.species == "wolf" and self.tamed:
+            # Loyal Tamed Wolf Companion: hunts nearby hostile mobs, else follows the player!
+            target_enemy = None
+            best_ed = 14.0
+            if all_mobs:
+                for other in all_mobs:
+                    if other.alive and other.hostile:
+                        ed = math.hypot(other.body.aabb.x - mx, other.body.aabb.z - mz)
+                        if ed < best_ed:
+                            best_ed = ed
+                            target_enemy = other
+            if target_enemy is not None:
+                ex_m = target_enemy.body.aabb.x - mx
+                ez_m = target_enemy.body.aabb.z - mz
+                el = max(1e-4, math.hypot(ex_m, ez_m))
+                nx, nz = ex_m / el, ez_m / el
+                self.yaw = math.atan2(-nx, -nz)
+                if el > 1.25:
+                    move_x = nx * self.move_speed
+                    move_z = nz * self.move_speed
+                if el < 1.85 and self.attack_cooldown <= 0.0:
+                    self.attack_cooldown = 0.90
+                    if target_enemy.take_damage(5.0, knock_dx=nx, knock_dz=nz):
+                        events["wolf_kill"] = (
+                            target_enemy.body.aabb.x,
+                            target_enemy.body.aabb.min_y + 0.5,
+                            target_enemy.body.aabb.z,
+                            target_enemy.drop_item_id(),
+                            target_enemy,
+                        )
+            elif dist_p > 3.0:
+                if dist_p > 22.0:
+                    # Gentle loyal teleport closer to owner if left far behind
+                    self.body.position = (px + 1.8, py + 0.6, pz + 1.8)
+                    self.body.vy = 0.0
+                else:
+                    nx, nz = dx_p / max(dist_p, 1e-4), dz_p / max(dist_p, 1e-4)
+                    self.yaw = math.atan2(-nx, -nz)
+                    move_x = nx * self.move_speed
+                    move_z = nz * self.move_speed
         else:
             # Peaceful Sheep / Pig wander & panic-flee
             if self.flee_timer > 0.0:
@@ -647,7 +864,7 @@ class Mob3D:
             self.body.vy = min(3.2, self.body.vy + 16.0 * dt)
             total_vx *= 0.65
             total_vz *= 0.65
-        elif foot_mat == MC_TEXTURES.LAVA:
+        elif foot_mat == MC_TEXTURES.LAVA and not self.is_boss:
             events["burning"] = True
             self._burn_tick += dt * 2.0
             if self._burn_tick >= 0.8:
@@ -799,7 +1016,7 @@ class MobManager:
             return
         if world.has_block(sx, top_y + 1, sz) or world.has_block(sx, top_y + 2, sz):
             return
-        species = self.rng.choice(hostile_pool) if spawn_hostile else ("sheep" if self.rng.random() < 0.55 else "pig")
+        species = self.rng.choice(hostile_pool) if spawn_hostile else self.rng.choice(("sheep", "sheep", "pig", "pig", "wolf"))
         self.spawn_mob(species, (sx + 0.5, float(top_y + 1.05), sz + 0.5), scene)
 
     def raycast_mob(
@@ -839,6 +1056,8 @@ class MobManager:
             "hiss": False,
             "explosions": [],
             "skeleton_arrows": [],
+            "boss_fireballs": [],
+            "boss_defeated": False,
         }
         if not self.enabled:
             return summary
@@ -848,10 +1067,10 @@ class MobManager:
         for mob in self.mobs:
             if not mob.alive:
                 continue
-            if math.hypot(mob.body.aabb.x - px, mob.body.aabb.z - pz) > 36.0:
+            if not mob.tamed and not mob.is_boss and math.hypot(mob.body.aabb.x - px, mob.body.aabb.z - pz) > 36.0:
                 mob.destroy()
                 continue
-            ev = mob.update(dt, world, player_pos, day_factor=day_factor, player_vulnerable=player_vulnerable)
+            ev = mob.update(dt, world, player_pos, day_factor=day_factor, player_vulnerable=player_vulnerable, all_mobs=self.mobs)
             if ev["damage_player"] > 0.0:
                 summary["damage_player"] += ev["damage_player"]
             if ev["hiss"]:
@@ -861,13 +1080,22 @@ class MobManager:
                 continue
             if ev["shoot_arrow"] is not None:
                 summary["skeleton_arrows"].append(ev["shoot_arrow"])
+            if ev["shoot_fireball"] is not None:
+                summary["boss_fireballs"].append(ev["shoot_fireball"])
+            if ev["wolf_kill"] is not None:
+                wx, wy, wz, wdrop, killed_m = ev["wolf_kill"]
+                summary["killed_drops"].append((wx, wy, wz, wdrop))
+                if killed_m.is_boss:
+                    summary["boss_defeated"] = True
             if ev["burning"] and mob.alive:
                 summary["burn_positions"].append((mob.body.aabb.x, mob.body.aabb.max_y, mob.body.aabb.z))
             if ev["died"]:
                 summary["killed_drops"].append((mob.body.aabb.x, mob.body.aabb.min_y + 0.5, mob.body.aabb.z, mob.drop_item_id()))
+                if mob.is_boss:
+                    summary["boss_defeated"] = True
             elif mob.alive:
                 alive_list.append(mob)
-        self.mobs = alive_list
+        self.mobs = [m for m in alive_list if m.alive]
 
         self._spawn_timer -= dt
         if self._spawn_timer <= 0.0:

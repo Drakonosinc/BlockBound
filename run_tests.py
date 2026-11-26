@@ -782,6 +782,137 @@ class TestBlockBound(unittest.TestCase):
             self.assertEqual(self.game.inventory.get_slot(8).enchantment, "efficiency")
             self.assertIn((5, by, 8), self.game.growing_crops)
 
+    def test_16_phase7_nether_portal_redstone_wolf_boss_potions_advancements_save_v6(self) -> None:
+        import tempfile
+        from World import CRAFTING_RECIPES
+
+        inv = self.game.inventory
+        craft_by_name = {r.name: r for r in CRAFTING_RECIPES}
+
+        # Setup clean test platform
+        bx, by, bz = 6, 15, 8
+        for ix in range(3, 14):
+            for iz in range(4, 13):
+                self.game.world.set_block(ix, by - 1, iz, MC_TEXTURES.STONE)
+                for iy in range(by, by + 6):
+                    self.game.world.remove_block(ix, iy, iz)
+
+        # 1. Redstone Circuit: Lever -> Redstone Wire -> Redstone Lamp (ON) + Oak Door (OPEN) + Remote TNT!
+        inv.add_item("redstone_dust", 12)
+        inv.add_item("gold_ingot", 6)
+        inv.add_item("diamond", 6)
+        inv.add_item("stone", 16)
+        inv.add_item("wheat", 4)
+        self.assertTrue(inv.craft(craft_by_name["Redstone Lever"]))
+        self.assertTrue(inv.craft(craft_by_name["Redstone Lamp"]))
+        self.assertTrue(inv.craft(craft_by_name["Obsidian"]))
+        self.assertTrue(inv.craft(craft_by_name["Obsidian"]))
+        self.assertTrue(inv.craft(craft_by_name["Titan Altar"]))
+
+        self.game.world.set_block(4, by, 8, MC_TEXTURES.LEVER)
+        self.game.world.set_block(5, by, 8, MC_TEXTURES.REDSTONE_WIRE)
+        self.game.world.set_block(6, by, 8, MC_TEXTURES.REDSTONE_WIRE)
+        self.game.world.set_block(7, by, 8, MC_TEXTURES.REDSTONE_LAMP)
+        self.game.world.set_block(6, by, 9, MC_TEXTURES.OAK_DOOR)
+        self.game.world.set_block(6, by, 7, MC_TEXTURES.TNT)
+
+        # Flip Lever ON -> powers Wire, lights Lamp, swings Door OPEN, and ignites TNT remotely!
+        self.game.body.position = (4.5, float(by) + 0.85, 5.5)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((4.5, float(by) + 0.5, 8.5))
+        self.game.current_hit = self.game._raycast_target_block(max_distance=8.0)
+        self.game.place_targeted_block()
+        self.assertEqual(self.game.world.get_block(4, by, 8), MC_TEXTURES.LEVER_ON)
+        self.assertEqual(self.game.world.get_block(5, by, 8), MC_TEXTURES.REDSTONE_WIRE_ON)
+        self.assertEqual(self.game.world.get_block(7, by, 8), MC_TEXTURES.REDSTONE_LAMP_ON)
+        self.assertEqual(self.game.world.get_block(6, by, 9), MC_TEXTURES.OAK_DOOR_OPEN)
+        self.assertEqual(len(self.game.lit_tnts), 1)
+        self.assertIn("redstone", self.game.unlocked_achievements)
+        # Clear lit TNT cleanly before next check
+        for rec in self.game.lit_tnts:
+            self.game.scene.remove_mesh(rec["mesh"])
+        self.game.lit_tnts.clear()
+
+        # 2. Potions (Healing, Swiftness, Strength) with live buffs & damage boost!
+        self.assertTrue(inv.craft(craft_by_name["Healing Potion"]))
+        self.assertTrue(inv.craft(craft_by_name["Speed Potion"]))
+        self.assertTrue(inv.craft(craft_by_name["Strength Potion"]))
+        for pid, slot_i in (("healing_potion", 0), ("speed_potion", 1), ("strength_potion", 2)):
+            p_idx = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == pid)
+            inv.swap_slots(p_idx, slot_i)
+        self.game.player_hp = 9.0
+        self.game.selected_slot = 0
+        self.assertTrue(self.game.try_drink_held_potion())
+        self.assertAlmostEqual(self.game.player_hp, 19.0, places=1)
+        self.game.selected_slot = 1
+        self.assertTrue(self.game.try_drink_held_potion())
+        self.assertGreater(self.game.active_potions.get("speed", 0.0), 40.0)
+        self.game.selected_slot = 2
+        self.assertTrue(self.game.try_drink_held_potion())
+        self.assertGreater(self.game.active_potions.get("strength", 0.0), 40.0)
+
+        # 3. Tameable Wolf Companion (Bone -> Red Collar + follows & fights!)
+        inv.add_item("bone", 2)
+        bone_idx = next(i for i, st in enumerate(inv.slots) if st is not None and st.item_id == "bone")
+        inv.swap_slots(bone_idx, 3)
+        self.game.selected_slot = 3
+        self.game.mob_manager.clear()
+        wolf = self.game.mob_manager.spawn_mob("wolf", (6.5, float(by), 7.8), self.game.scene)
+        self.assertFalse(wolf.tamed)
+        self.assertEqual(len(wolf.parts), 7)
+        self.game.body.position = (6.5, float(by) + 0.85, 5.5)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((6.5, float(by) + 0.45, 7.8))
+        self.assertTrue(self.game.try_tame_or_feed_wolf())
+        self.assertTrue(wolf.tamed)
+        self.assertIn("best_friend", self.game.unlocked_achievements)
+
+        # 4. Nether Portal ignition + Dimension Travel (Overworld -> Volcanic Nether -> Overworld) preserving Inventory & Wolf!
+        self.assertTrue(self.game.build_or_ignite_nether_portal(8, by, 8))
+        self.assertEqual(self.game.world.get_block(8, by + 1, 8), MC_TEXTURES.NETHER_PORTAL)
+        self.game.inventory.add_item("nether_star", 1)
+        dest_dim = self.game.travel_nether_portal()
+        self.assertEqual(dest_dim, "Volcanic Nether")
+        self.assertIn("into_nether", self.game.unlocked_achievements)
+        self.assertGreaterEqual(self.game.inventory.count_item("nether_star"), 1)
+        self.assertTrue(any(m.species == "wolf" and m.tamed for m in self.game.mob_manager.mobs))
+        # Travel cleanly back to Overworld!
+        ret_dim = self.game.travel_nether_portal()
+        self.assertEqual(ret_dim, "Infinite Overworld")
+
+        # 5. The Obsidian Titan Boss Summon + Boss Bar HUD + Defeat drops Nether Star & Titan Slayer Advancement!
+        boss = self.game.summon_obsidian_titan(8, by, 9)
+        self.assertTrue(boss.is_boss)
+        self.assertEqual(boss.max_hp, 120.0)
+        self.game.render_frame()  # renders Boss Health Bar + Potion Pills + Advancement Banner!
+        # Strike Boss down using Strength-buffed attacks
+        boss.hp = 5.0
+        self.game.body.position = (8.5, float(by) + 0.85, 6.8)
+        self.game.camera.position = self.game.body.eye_position
+        self.game.camera.look_at((8.5, float(by) + 1.4, 9.5))
+        self.game.current_hit = None
+        self.assertTrue(self.game.attack_targeted_mob())
+        self.assertFalse(boss.alive)
+        self.assertIn("titan_slayer", self.game.unlocked_achievements)
+
+        # Render [L] Advancements modal cleanly
+        self.game.open_modal("advancements")
+        self.game.render_frame()
+        self.game.close_modal()
+
+        # 6. WorldSave v6 Roundtrip (Achievements, Active Potions & Tamed Wolves!)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            save_path = os.path.join(tmpdir, "blockbound_v6_save.json")
+            self.assertTrue(self.game.save_world_action(path=save_path))
+            self.game.reset_world(regenerate=True)
+            self.assertEqual(len(self.game.unlocked_achievements), 0)
+            self.assertEqual(len(self.game.active_potions), 0)
+            self.assertTrue(self.game.load_world_action(path=save_path))
+            self.assertIn("titan_slayer", self.game.unlocked_achievements)
+            self.assertIn("into_nether", self.game.unlocked_achievements)
+            self.assertGreater(self.game.active_potions.get("speed", 0.0), 30.0)
+            self.assertTrue(any(m.species == "wolf" and m.tamed for m in self.game.mob_manager.mobs))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

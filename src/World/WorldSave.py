@@ -37,8 +37,9 @@ class WorldSaveManager:
             f"{bx},{by},{bz}": float(timer)
             for (bx, by, bz), timer in getattr(game, "growing_crops", {}).items()
         }
+        tamed_wolves_count = sum(1 for m in getattr(game, "mob_manager", None).mobs if m.alive and m.species == "wolf" and m.tamed) if getattr(game, "mob_manager", None) else 0
         payload = {
-            "version": 5,
+            "version": 6,
             "world_seed": int(game.world_seed),
             "world_type": game._current_biome_name(),
             "time_of_day": float(game.sky_dome.time_of_day),
@@ -59,7 +60,10 @@ class WorldSaveManager:
                 "xp": float(getattr(game, "player_xp", 0.0)),
                 "xp_level": int(getattr(game, "player_level", 0)),
                 "respawn_pos": [float(respawn[0]), float(respawn[1]), float(respawn[2])] if respawn is not None else None,
+                "active_potions": dict(getattr(game, "active_potions", {})),
+                "tamed_wolves": int(tamed_wolves_count),
             },
+            "achievements": sorted(list(getattr(game, "unlocked_achievements", set()))),
             "inventory": game.inventory.to_list(),
             "armor": game.inventory.armor_to_list(),
             "chests": chests_payload,
@@ -168,6 +172,16 @@ class WorldSaveManager:
                         game.chests[(parts[0], parts[1], parts[2])] = cs
                 except Exception:
                     continue
+
+        if hasattr(game, "active_potions") and isinstance(player.get("active_potions"), dict):
+            game.active_potions = {str(k): float(v) for k, v in player["active_potions"].items() if float(v) > 0.0}
+        if hasattr(game, "unlocked_achievements") and isinstance(data.get("achievements"), list):
+            game.unlocked_achievements = {str(a) for a in data["achievements"]}
+        wolves_n = int(player.get("tamed_wolves", 0))
+        if wolves_n > 0 and hasattr(game, "mob_manager") and game.mob_manager is not None:
+            for wi in range(min(wolves_n, 4)):
+                w = game.mob_manager.spawn_mob("wolf", (px + 1.5 + wi * 0.8, py, pz + 1.5), game.scene)
+                w.tame()
 
         if "time_of_day" in data:
             game.sky_dome.time_of_day = float(data["time_of_day"]) % 1.0
