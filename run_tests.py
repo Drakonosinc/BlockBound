@@ -1069,6 +1069,122 @@ class TestBlockBound(unittest.TestCase):
             for aid in ("master_trader", "beacon_builder", "master_smith", "angler"):
                 self.assertIn(aid, self.game.unlocked_achievements)
 
+    def test_18_library_updates_pyforgeai_v2_pyforgeui_v12_and_clean_structures(self) -> None:
+        import tempfile
+        import warnings
+        from unittest.mock import patch
+        from AI import train_dqn
+        from pyforgeai import genetic_algorithm, save_model
+
+        # 1. Raw SimpleNN_Pytorch & SimpleNN_Tensorflow inference via AIHandler (PyForgeAI 2.0.1)
+        pt_raw = build_model("Pytorch", 14, 5, hidden_sizes=[64, 32])
+        tf_raw = build_model("Tensorflow", 14, 5, hidden_sizes=[64, 32])
+        self.game.mode_game = {"Training AI": True, "Player": False, "AI": False}
+        self.game.main = -1
+        for raw_m in (pt_raw, tf_raw):
+            self.game.models = raw_m
+            mx, mz = self.game.ai_handler.step_ai(raw_m, 1.0 / 60.0)
+            self.assertIsInstance(mx, float)
+            self.assertIsInstance(mz, float)
+            self.assertIsNotNone(raw_m.layer_activations)
+            self.assertEqual([len(layer) for layer in raw_m.layer_activations], [14, 64, 32, 5])
+
+        # 2. genetic_algorithm(..., type_model=...) for both PyTorch and TensorFlow
+        for tm in ("Pytorch", "Tensorflow"):
+            ga_best = genetic_algorithm(
+                target=lambda _m: 1.0,
+                type_model=tm,
+                input_size=14,
+                output_size=5,
+                hidden_sizes=[64, 32],
+                generations=1,
+                population_size=2,
+                num_trials=1,
+                verbose=False,
+            )
+            self.assertIsNotNone(ga_best)
+
+        # 3. train_dqn(..., framework=...) populates game.models and trains cleanly in PyTorch & TensorFlow
+        for tm in ("Pytorch", "Tensorflow"):
+            self.game.models = None
+            dqn_best = train_dqn(episodes=1, game=self.game, framework=tm, render=False)
+            self.assertIsNotNone(self.game.models)
+            self.assertIsNotNone(dqn_best)
+
+        # 4. Unified .pyforge save_model(model, path) & cross-backend load_AI() roundtrip
+        orig_base = self.game.config.base_dir
+        orig_ai_cfg = dict(self.game.config.config_AI)
+        orig_type_model = dict(self.game.config.config_AI.get("type_model", {}))
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                self.game.config.base_dir = tmpdir
+                # Save PyTorch -> load as TensorFlow
+                self.game.config.config_AI["type_model"] = {"Pytorch": True, "Tensorflow": False}
+                self.game.load_AI()
+                self.assertTrue(self.game.model_path.endswith(".pyforge"))
+                self.assertTrue(save_model(pt_raw, self.game.model_path))
+                self.assertTrue(os.path.isfile(self.game.model_path))
+
+                self.game.config.config_AI["type_model"] = {"Pytorch": False, "Tensorflow": True}
+                self.game.load_AI()
+                self.assertIsNotNone(self.game.model_training)
+                out_tf = self.game.ai_handler._infer(self.game.model_training, self.game.ai_handler.get_state())
+                self.assertEqual(out_tf.shape, (5,))
+
+                # Save TensorFlow -> load as PyTorch
+                self.assertTrue(save_model(tf_raw, self.game.model_path))
+                self.game.config.config_AI["type_model"] = {"Pytorch": True, "Tensorflow": False}
+                self.game.load_AI()
+                self.assertIsNotNone(self.game.model_training)
+                out_pt = self.game.ai_handler._infer(self.game.model_training, self.game.ai_handler.get_state())
+                self.assertEqual(out_pt.shape, (5,))
+        finally:
+            self.game.config.base_dir = orig_base
+            self.game.config.config_AI = orig_ai_cfg
+            self.game.config.config_AI["type_model"] = orig_type_model
+            self.game.load_AI()
+
+        # 5. PyForgeUI 1.2.0 event-driven menu clicks on scaled window with zero DeprecationWarning
+        self.game.display_screen = pygame.display.set_mode((1920, 1009), pygame.RESIZABLE)
+        self.game.sync_display_surface()
+        try:
+            self.game.main = 0
+            self.game.render_frame()
+            play_btn = self.game.main_menu.buttons["play"]
+            lx, ly = play_btn.rect.center
+            sx = int(round(lx * 1920 / self.game.WIDTH))
+            sy = int(round(ly * 1009 / self.game.HEIGHT))
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                with patch("pygame.mouse.get_pressed", return_value=(True, False, False)):
+                    self.game.render_frame()
+                pyforgeui_deprecations = [
+                    w for w in caught
+                    if issubclass(w.category, DeprecationWarning) and "draw() without calling events()" in str(w.message)
+                ]
+                self.assertEqual(pyforgeui_deprecations, [])
+
+            pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, {"pos": (sx, sy), "button": 1}))
+            pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, {"pos": (sx, sy), "button": 1}))
+            self.game.handle_events()
+            self.assertEqual(self.game.main, 2)
+        finally:
+            self.game.display_screen = pygame.display.set_mode((self.game.WIDTH, self.game.HEIGHT), pygame.RESIZABLE)
+            self.game.sync_display_surface()
+
+        # 6. Procedural structures do not pollute world._overrides (PyForge3D export_overrides stays empty)
+        self.game.reset_world(regenerate=True)
+        self.game.world.update_chunks_around(0.0, 0.0, load_radius=6, unload_radius=12, max_new_per_call=200, max_gen_ms=2000.0)
+        self.assertGreater(len(getattr(self.game._world_generator, "structure_chests", {})), 0)
+        self.assertEqual(len(self.game.world.export_overrides(MC_TEXTURES.material_to_id)), 0)
+
+        # 7. PyForgeFX 1.2.0 ScreenShake.clear() resets trauma on reset_world()
+        self.game.screen_shake.trigger(intensity=12.0, duration=0.5)
+        self.assertGreater(self.game.screen_shake.current_intensity, 0.0)
+        self.game.reset_world(regenerate=False)
+        self.assertAlmostEqual(self.game.screen_shake.current_intensity, 0.0, places=4)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

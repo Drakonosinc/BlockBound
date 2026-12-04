@@ -21,7 +21,7 @@ class MainMenu(BaseMenu):
         self.buttons["quit"] = factory.create_TextButton({
             "text": "QUIT",
             "position": (68, 310),
-            "sound_touch": self.interface.sound_exit,
+            "sound_touch": self.interface.menu_sound_exit,
             "command1": self.interface.close_game,
         })
 

@@ -53,7 +53,7 @@ class KeysMenu(BaseMenu):
         self.config.save_config()
         self.active_bind = None
 
-    def event_keys(self, event) -> None:
+    def event_keys(self, event) -> bool:
         if self.active_bind is not None and event.type == KEYDOWN:
             key_id, name_id = self.active_bind
             self.config.config_keys[key_id] = event.key
@@ -61,6 +61,8 @@ class KeysMenu(BaseMenu):
             self.config.config_keys[name_id] = label
             self.config.save_config()
             self.active_bind = None
+            return True
+        return False
 
     def render(self):
         self.draw_retro_backdrop(show_grid=True, show_particles=True)

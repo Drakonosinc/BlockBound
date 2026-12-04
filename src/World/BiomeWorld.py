@@ -9,7 +9,6 @@ from pyforge3d import (
     DirectionalLight,
     Fog3D,
     FractalNoise2D,
-    FractalNoise3D,
     Mesh3D,
     PerlinNoise3D,
     Primitives,
@@ -378,10 +377,23 @@ class InfiniteBiomeGenerator:
                     else:
                         self._place_woodland_cabin(world, mx, base_y, mz)
 
+    @staticmethod
+    def _remove_block_raw(world: ChunkedVoxelWorld, wx: int, wy: int, wz: int) -> None:
+        """Remove a block during procedural generation without recording a player override."""
+        ix, iy, iz = math.floor(wx), math.floor(wy), math.floor(wz)
+        cs = world.chunk_size
+        ch = world.chunks.get((ix // cs, iz // cs))
+        if ch is not None and (ix, iy, iz) in ch.blocks:
+            del ch.blocks[(ix, iy, iz)]
+            ch.dirty = True
+            ch._grid_dirty = True
+            ch._bounds_dirty = True
+            world._aggregate_dirty = True
+
     def _place_woodland_cabin(self, world: ChunkedVoxelWorld, cx: int, base_y: int, cz: int) -> None:
         """Build a self-contained 5x5 Woodland Outpost Cabin with Oak Door, Torch, Table, and Loot Chest."""
         set_raw = world.set_block_raw
-        rem_raw = world.remove_block
+        rem_raw = self._remove_block_raw
         # Level foundation + clear interior air
         for dx in range(-2, 3):
             for dz in range(-2, 3):
@@ -389,8 +401,7 @@ class InfiniteBiomeGenerator:
                 set_raw(wx, base_y - 1, wz, MC_TEXTURES.COBBLESTONE)
                 set_raw(wx, base_y, wz, MC_TEXTURES.COBBLESTONE)
                 for dy in range(1, 5):
-                    if world.has_block(wx, base_y + dy, wz):
-                        rem_raw(wx, base_y + dy, wz)
+                    rem_raw(world, wx, base_y + dy, wz)
 
         # Walls (y = base_y + 1..3) + flat oak plank roof (y = base_y + 4)
         for dx in range(-2, 3):
@@ -423,15 +434,14 @@ class InfiniteBiomeGenerator:
     def _place_desert_shrine(self, world: ChunkedVoxelWorld, cx: int, base_y: int, cz: int) -> None:
         """Build a 5x5 Sandstone Desert Shrine with corner pillars, Glowstone lantern, and Treasure Chest."""
         set_raw = world.set_block_raw
-        rem_raw = world.remove_block
+        rem_raw = self._remove_block_raw
         for dx in range(-2, 3):
             for dz in range(-2, 3):
                 wx, wz = cx + dx, cz + dz
                 set_raw(wx, base_y - 1, wz, MC_TEXTURES.SANDSTONE)
                 set_raw(wx, base_y, wz, MC_TEXTURES.SANDSTONE)
                 for dy in range(1, 5):
-                    if world.has_block(wx, base_y + dy, wz):
-                        rem_raw(wx, base_y + dy, wz)
+                    rem_raw(world, wx, base_y + dy, wz)
 
         for dx in (-2, 2):
             for dz in (-2, 2):

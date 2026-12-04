@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
-from pyforgeai import IEnvironment, QLearningTrainer, save_model
+from pyforgeai import IEnvironment, QLearningTrainer
 
 
 class VoxelCraftEnv(IEnvironment):
@@ -60,7 +60,7 @@ class VoxelCraftEnv(IEnvironment):
 def train_dqn(
     episodes: int = 25,
     game=None,
-    framework: str = "pytorch",
+    framework: str = "Pytorch",
     render: bool = True,
 ):
     env = VoxelCraftEnv(game=game, render=render)
@@ -69,11 +69,13 @@ def train_dqn(
         input_size=14,
         output_size=5,
         episodes=episodes,
-        framework=framework,
+        type_model=framework,
         hidden_sizes=[64, 32],
         stop_fn=env.should_stop,
         on_episode_fn=lambda ep, _r, _e: setattr(env.game, "generation", ep + 1),
     )
+    if game is not None and trainer.agent is not None:
+        game.models = trainer.agent.policy_net
     return trainer.train()
 
 

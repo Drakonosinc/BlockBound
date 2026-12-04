@@ -2,9 +2,9 @@
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PyForge3D](https://img.shields.io/badge/Engine-PyForge3D_1.6-00B4AB)
-![PyForgeUI](https://img.shields.io/badge/UI-PyForgeUI_1.1-A855F7)
-![PyForgeFX](https://img.shields.io/badge/FX-PyForgeFX-F59E0B)
-![PyForgeAI](https://img.shields.io/badge/AI-PyForgeAI_1.1-38BDF8)
+![PyForgeUI](https://img.shields.io/badge/UI-PyForgeUI_1.2-A855F7)
+![PyForgeFX](https://img.shields.io/badge/FX-PyForgeFX_1.2-F59E0B)
+![PyForgeAI](https://img.shields.io/badge/AI-PyForgeAI_2.0-38BDF8)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 
 **BlockBound** is an infinite 3D voxel survival sandbox and 3D AI explorer built in **Python & Pygame** (zero OpenGL / external 3D engines) powered by the **PyForge** library suite:

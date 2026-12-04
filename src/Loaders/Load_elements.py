@@ -18,6 +18,36 @@ class _SilentSound:
         return None
 
 
+class _ConditionalSound:
+    """Wrapper around a pygame Sound that plays only while `predicate()` returns True."""
+
+    def __init__(self, sound, predicate) -> None:
+        self._sound = sound
+        self._predicate = predicate
+
+    def play(self, loops=0):
+        if self._sound is not None and self._predicate():
+            try:
+                return self._sound.play(loops=loops)
+            except Exception:
+                return None
+        return None
+
+    def stop(self):
+        if self._sound is not None:
+            try:
+                self._sound.stop()
+            except Exception:
+                pass
+
+    def set_volume(self, value: float):
+        if self._sound is not None:
+            try:
+                self._sound.set_volume(value)
+            except Exception:
+                pass
+
+
 def _synthesize_tone(
     freq_start: float,
     freq_end: float,
@@ -428,6 +458,10 @@ class LoadElements:
         """PyForgeUI `window.get_mouse_pos()` hook returning logical canvas cursor coordinates."""
         return self.map_mouse_pos(pygame.mouse.get_pos())
 
+    def map_pos(self, pos: tuple[int, int]) -> tuple[int, int]:
+        """PyForgeUI `window.map_pos()` hook translating event coordinates into logical canvas space."""
+        return self.map_mouse_pos(pos)
+
     def present_frame(self) -> None:
         """Scale the logical canvas edge-to-edge onto the OS display window (zero black bars) and flip."""
         disp = pygame.display.get_surface() or self.display_screen
@@ -565,16 +599,20 @@ class LoadElements:
 
     def load_AI(self):
         use_tf = bool(self.config.config_AI.get("type_model", {}).get("Tensorflow", False))
-        framework = "tensorflow" if use_tf else "pytorch"
-        ext = ".npz" if use_tf else ".pth"
+        backend = "Tensorflow" if use_tf else "Pytorch"
         ai_dir = os.path.join(self.config.base_dir, "AI")
         os.makedirs(ai_dir, exist_ok=True)
-        self.model_path = os.path.join(ai_dir, f"best_model{ext}")
-        fallback_pth = os.path.join(ai_dir, "best_model.pth")
-        target = self.model_path if os.path.exists(self.model_path) else fallback_pth
+        self.model_path = os.path.join(ai_dir, "best_model.pyforge")
+        candidates = (
+            self.model_path,
+            os.path.join(ai_dir, "best_model.npz" if use_tf else "best_model.pth"),
+            os.path.join(ai_dir, "best_model.pth"),
+            os.path.join(ai_dir, "best_model.npz"),
+        )
+        target = next((p for p in candidates if os.path.exists(p)), self.model_path)
         if os.path.exists(target):
             try:
-                self.model_training = load_model(target, 14, 5, framework=framework)
+                self.model_training = load_model(target, backend=backend, input_size=14, output_size=5)
             except Exception:
                 self.model_training = None
         else:

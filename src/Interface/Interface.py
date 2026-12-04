@@ -1,6 +1,6 @@
 import pygame
 from pyforgeui import ElementsFactory, RetroVisualFX
-from Loaders import LoadElements
+from Loaders import LoadElements, _ConditionalSound
 from .Menus import (
     AIMenu,
     BaseMenu,
@@ -39,14 +39,19 @@ class Interface(LoadElements, BaseMenu):
         self.menu_AI = AIMenu(self)
 
     def setup_all_buttons(self):
+        menu_sfx_on = lambda: bool(self.config.config_sounds.get("sound_menu", True))
+        self.menu_sound_hover = _ConditionalSound(self.sound_hover, menu_sfx_on)
+        self.menu_sound_click = _ConditionalSound(self.sound_click, menu_sfx_on)
+        self.menu_sound_exit = _ConditionalSound(self.sound_exit, menu_sfx_on)
+
         self.button_factory = ElementsFactory({
             "screen": self.screen,
             "window": self,
             "font": self.font_button,
             "color": self.WHITE,
             "hover_color": self.GOLDEN,
-            "sound_hover": self.sound_hover,
-            "sound_touch": self.sound_click,
+            "sound_hover": self.menu_sound_hover,
+            "sound_touch": self.menu_sound_click,
         })
         for menu in (
             self.main_menu,
@@ -60,6 +65,42 @@ class Interface(LoadElements, BaseMenu):
             self.menu_AI,
         ):
             menu.setup_buttons()
+            for btn in getattr(menu, "buttons", {}).values():
+                if btn is not None and hasattr(btn, "_managed_by_events"):
+                    btn._managed_by_events = True
+
+    def _active_menu(self):
+        menus = {
+            0: self.main_menu,
+            1: self.game_over_menu,
+            2: self.game_mode_menu,
+            3: self.pause_menu,
+            4: self.options_menu,
+            5: self.visuals_menu,
+            6: self.keys_menu,
+            7: self.sounds_menu,
+            8: self.menu_AI,
+        }
+        return menus.get(self.main)
+
+    def reset_menu_button_states(self, menu=None) -> None:
+        target = menu if menu is not None else self._active_menu()
+        if target is None:
+            return
+        for btn in getattr(target, "buttons", {}).values():
+            if btn is not None and hasattr(btn, "states") and isinstance(btn.states, dict):
+                btn.states["active"] = False
+                btn.states["presses_touch"] = True
+                btn.states["click_time"] = None
+
+    def handle_menu_event(self, event: pygame.event.Event) -> bool:
+        menu = self._active_menu()
+        if menu is None:
+            return False
+        for btn in list(getattr(menu, "buttons", {}).values()):
+            if btn is not None and hasattr(btn, "events") and btn.events(event):
+                return True
+        return False
 
     def draw_menus(self):
         menu_routes = {

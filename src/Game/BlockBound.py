@@ -451,6 +451,7 @@ class BlockBoundGame(Interface):
         self._portal_cooldown = 0.0
         self.particles.clear()
         self.shockwaves.clear()
+        self.screen_shake.clear()
 
         if regenerate or self.world is None:
             self.chests.clear()
@@ -2723,8 +2724,10 @@ class BlockBoundGame(Interface):
             if event.type == VIDEORESIZE or event.type == getattr(pygame, "WINDOWSIZECHANGED", -1):
                 self.sync_display_surface()
                 continue
-            if self.main == 6:
-                self.keys_menu.event_keys(event)
+            if self.main == 6 and self.keys_menu.event_keys(event):
+                continue
+            if self.main != -1 and self.handle_menu_event(event):
+                continue
 
             if self.main == -1 and self.mode_game.get("Player") and not self.inventory_open:
                 if self.controller.handle_event(event):
@@ -2769,11 +2772,6 @@ class BlockBoundGame(Interface):
                         self._cycle_time_of_day()
                     elif event.key == K_g:
                         self.cycle_weather()
-                    elif event.key == K_l:
-                        if self.active_modal == "advancements":
-                            self.close_modal()
-                        else:
-                            self.open_modal("advancements")
                     elif event.key == K_m:
                         self.minimap_enabled = not self.minimap_enabled
                         self.play_sfx(self.sound_click)

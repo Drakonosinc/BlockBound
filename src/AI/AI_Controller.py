@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import numpy as np
-import torch
+from pyforgeai import wrap_model
 
 
 class AIHandler:
@@ -10,6 +10,8 @@ class AIHandler:
 
     def __init__(self, game) -> None:
         self.game = game
+        self._cached_model_ref = None
+        self._cached_adapter = None
 
     def _nearest_crystal(self, px: float, py: float, pz: float):
         active = [c for c in self.game.crystals if not c.collected]
@@ -79,12 +81,11 @@ class AIHandler:
         if hasattr(model, "predict"):
             out = model.predict(state)
             return np.asarray(out, dtype=np.float32).reshape(-1)
-        with torch.no_grad():
-            tensor_in = torch.tensor(state, dtype=torch.float32)
-            out = model(tensor_in)
-            if hasattr(out, "detach"):
-                return out.detach().cpu().numpy().reshape(-1)
-            return np.asarray(out, dtype=np.float32).reshape(-1)
+        if model is not self._cached_model_ref:
+            self._cached_adapter = wrap_model(model)
+            self._cached_model_ref = model
+        out = self._cached_adapter.predict(state)
+        return np.asarray(out, dtype=np.float32).reshape(-1)
 
     def apply_action(self, action_idx: int, dt: float) -> tuple[float, float]:
         """Execute discrete 3D action and return horizontal velocity (move_x, move_z)."""

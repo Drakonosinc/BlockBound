@@ -19,7 +19,7 @@ def main() -> None:
         game.game_over = False
 
         use_tf = bool(game.config.config_AI.get("type_model", {}).get("Tensorflow", False))
-        framework = "tensorflow" if use_tf else "pytorch"
+        type_model = "Tensorflow" if use_tf else "Pytorch"
         use_qlearning = bool(game.config.config_AI.get("type_training", {}).get("q-learning", False))
 
         if game.mode_game.get("Training AI"):
@@ -27,7 +27,7 @@ def main() -> None:
                 best_model = train_dqn(
                     episodes=game.config.config_AI["generation_value"],
                     game=game,
-                    framework=framework,
+                    framework=type_model,
                     render=True,
                 )
             else:
@@ -39,7 +39,7 @@ def main() -> None:
                     generations=game.config.config_AI["generation_value"],
                     population_size=game.config.config_AI["population_value"],
                     num_trials=game.config.config_AI["try_for_ai"],
-                    framework=framework,
+                    type_model=type_model,
                     stop_fn=lambda: bool(getattr(game, "exit", False)) or game.main == 0,
                     on_generation_fn=lambda g: setattr(game, "generation", g + 1),
                 )
@@ -47,8 +47,7 @@ def main() -> None:
                 game.models = best_model
                 game.model_training = best_model
                 if game.config.config_AI.get("model_save"):
-                    game.load_AI()
-                    save_model(best_model, None, game.model_path)
+                    save_model(best_model, game.model_path)
                     game.load_AI()
             game.mode_game["Training AI"] = False
             if not game.exit:

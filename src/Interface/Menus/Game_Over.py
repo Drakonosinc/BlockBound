@@ -21,7 +21,7 @@ class GameOver(BaseMenu):
         self.buttons["exit"] = factory.create_TextButton({
             "text": "Exit Game",
             "position": (70, 305),
-            "sound_touch": self.interface.sound_exit,
+            "sound_touch": self.interface.menu_sound_exit,
             "command1": self.interface.close_game,
         })
 

@@ -100,6 +100,8 @@ class BaseMenu:
                 btn.draw()
 
     def change_mains(self, config: dict) -> None:
+        if hasattr(self.interface, "reset_menu_button_states"):
+            self.interface.reset_menu_button_states()
         target_main = config.get("main", 0)
         if target_main == 4 and self.interface.main in (0, 3):
             self.interface.previous_menu = self.interface.main

@@ -1,7 +1,7 @@
-pygame-ce>=2.4.0; python_version>='3.12'
+pygame-ce>=2.4.0
 numpy>=1.24.0
-torch>=2.0.0
+torch>=2.6.0
 pyforge3d>=1.6.0
-pyforgeui>=1.1.0
-pyforgefx>=1.0.0
-pyforgeai-engine>=1.1.0
+pyforgeui>=1.2.0
+pyforgefx>=1.2.0
+pyforgeai-engine>=2.0.1

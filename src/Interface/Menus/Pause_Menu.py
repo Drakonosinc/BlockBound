@@ -48,7 +48,7 @@ class PauseMenu(BaseMenu):
         self.buttons["exit"] = factory.create_TextButton({
             "text": "Exit",
             "position": (70, 425),
-            "sound_touch": self.interface.sound_exit,
+            "sound_touch": self.interface.menu_sound_exit,
             "command1": self.interface.close_game,
         })
 
